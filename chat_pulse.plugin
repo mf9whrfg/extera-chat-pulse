@@ -30,9 +30,9 @@ __description__ = (
     "Все данные считаются и хранятся локально."
 )
 __author__ = "@mf9whrfg"
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 __app_version__ = ">=12.5.1"
-__sdk_version__ = ">=1.4.5.0"
+__sdk_version__ = ">=1.4.4.0"
 __requirements__ = []
 __category__ = ["chats", "appearance", "tools"]
 
@@ -1030,60 +1030,160 @@ class AccountStatsStore:
 
 
 # ---------------------------------------------------------------------------
-# Android / exteraGram SDK Imports (guarded for desktop unit tests)
+# Android / exteraGram SDK Imports (guarded per-module for desktop tests & old SDKs)
 # ---------------------------------------------------------------------------
 
+import traceback as _traceback
+
 ANDROID_ENV = False
+_IMPORT_ERRORS: List[str] = []
 BasePlugin = object  # type: ignore
 MethodHook = object  # type: ignore
+NotificationCenterDelegate = object  # type: ignore
+
+
+def _record_import_error(label: str, exc: BaseException) -> None:
+    tb = _traceback.format_exc().strip().splitlines()
+    tail = tb[-1] if tb else repr(exc)
+    _IMPORT_ERRORS.append(f"Import failed [{label}]: {type(exc).__name__}: {exc} ({tail})")
+
 
 try:
-    from android.content.res import ColorStateList
-    from android.graphics import Typeface
-    from android.graphics.drawable import GradientDrawable, RippleDrawable
-    from android.text import TextUtils
-    from android.util import TypedValue
-    from android.view import Gravity, View
-    from android.widget import (
-        FrameLayout,
-        LinearLayout,
-        ScrollView,
-        TextView,
-    )
-
-    from org.telegram.messenger import (
-        AndroidUtilities,
-        LocaleController,
-        NotificationCenter,
-        UserConfig,
-        UserObject,
-    )
-    from org.telegram.tgnet import TLRPC
-    from org.telegram.ui.ActionBar import ActionBar, BottomSheet, Theme
-    from org.telegram.ui.Components import LayoutHelper
-
-    from android_utils import OnClickListener, copy_to_clipboard, run_on_ui_thread
-    from base_plugin import BasePlugin, MenuItemData, MenuItemType, MethodHook
-    from client_utils import (
-        PLUGINS_QUEUE,
-        NotificationCenterDelegate,
-        get_last_fragment,
-        get_messages_controller,
-        get_notification_center,
-        get_selected_account,
-        get_user_config,
-        run_on_queue,
-        send_request,
-    )
-    from file_utils import ensure_dir_exists, get_plugins_dir, read_file, write_file
-    from hook_utils import get_method, get_private_field
-    from ui.alert import AlertDialogBuilder
-    from ui.bulletin import BulletinHelper
-    from ui.settings import Divider, Header, Input, Selector, Switch, Text
-
+    from base_plugin import BasePlugin, MenuItemData, MenuItemType, MethodHook  # type: ignore
     ANDROID_ENV = True
-except Exception:
+except Exception as _e:
+    # Desktop unit-test environment (no exteraGram runtime)
     ANDROID_ENV = False
+
+if ANDROID_ENV:
+    try:
+        from ui.settings import Divider, Header, Input, Selector, Switch, Text  # type: ignore
+    except Exception as _e:
+        _record_import_error("ui.settings", _e)
+
+    try:
+        from ui.alert import AlertDialogBuilder  # type: ignore
+    except Exception as _e:
+        _record_import_error("ui.alert", _e)
+
+    try:
+        from ui.bulletin import BulletinHelper  # type: ignore
+    except Exception as _e:
+        _record_import_error("ui.bulletin", _e)
+
+    try:
+        from android_utils import OnClickListener, copy_to_clipboard, run_on_ui_thread  # type: ignore
+    except Exception as _e:
+        _record_import_error("android_utils", _e)
+
+    try:
+        from file_utils import ensure_dir_exists, get_plugins_dir, read_file, write_file  # type: ignore
+    except Exception as _e:
+        _record_import_error("file_utils", _e)
+
+    try:
+        from hook_utils import get_method, get_private_field  # type: ignore
+    except Exception as _e:
+        _record_import_error("hook_utils", _e)
+
+    try:
+        import client_utils as _client_utils  # type: ignore
+
+        PLUGINS_QUEUE = getattr(_client_utils, "PLUGINS_QUEUE", "pluginsQueue")
+        NotificationCenterDelegate = getattr(_client_utils, "NotificationCenterDelegate", object)
+        get_last_fragment = getattr(_client_utils, "get_last_fragment", lambda: None)
+        _raw_get_mc = getattr(_client_utils, "get_messages_controller", None)
+        _raw_get_nc = getattr(_client_utils, "get_notification_center", None)
+        _raw_get_uc = getattr(_client_utils, "get_user_config", None)
+        _raw_get_sel_acc = getattr(_client_utils, "get_selected_account", None)
+        _raw_send_req = getattr(_client_utils, "send_request", None)
+        run_on_queue = getattr(_client_utils, "run_on_queue", lambda fn, *_a, **_kw: fn())
+    except Exception as _e:
+        _record_import_error("client_utils", _e)
+        PLUGINS_QUEUE = "pluginsQueue"
+        get_last_fragment = lambda: None
+        _raw_get_mc = None
+        _raw_get_nc = None
+        _raw_get_uc = None
+        _raw_get_sel_acc = None
+        _raw_send_req = None
+        run_on_queue = lambda fn, *_a, **_kw: fn()
+
+    try:
+        from android.content.res import ColorStateList  # type: ignore
+        from android.graphics import Typeface  # type: ignore
+        from android.graphics.drawable import GradientDrawable, RippleDrawable  # type: ignore
+        from android.text import TextUtils  # type: ignore
+        from android.util import TypedValue  # type: ignore
+        from android.view import Gravity, View  # type: ignore
+        from android.widget import FrameLayout, LinearLayout, ScrollView, TextView  # type: ignore
+    except Exception as _e:
+        _record_import_error("android.*", _e)
+
+    try:
+        from org.telegram.messenger import (  # type: ignore
+            AndroidUtilities,
+            LocaleController,
+            NotificationCenter,
+            UserConfig,
+            UserObject,
+        )
+        from org.telegram.tgnet import TLRPC  # type: ignore
+        from org.telegram.ui.ActionBar import ActionBar, BottomSheet, Theme  # type: ignore
+        from org.telegram.ui.Components import LayoutHelper  # type: ignore
+    except Exception as _e:
+        _record_import_error("org.telegram.*", _e)
+
+    def get_selected_account() -> int:
+        if _raw_get_sel_acc is not None:
+            try:
+                return int(_raw_get_sel_acc())
+            except Exception:
+                pass
+        try:
+            return int(UserConfig.selectedAccount)
+        except Exception:
+            return 0
+
+    def get_messages_controller(account: Optional[int] = None):
+        if _raw_get_mc is None:
+            return None
+        if account is not None:
+            try:
+                return _raw_get_mc(account)
+            except TypeError:
+                pass
+        return _raw_get_mc()
+
+    def get_notification_center(account: Optional[int] = None):
+        if _raw_get_nc is None:
+            return None
+        if account is not None:
+            try:
+                return _raw_get_nc(account)
+            except TypeError:
+                pass
+        return _raw_get_nc()
+
+    def get_user_config(account: Optional[int] = None):
+        if _raw_get_uc is None:
+            return None
+        if account is not None:
+            try:
+                return _raw_get_uc(account)
+            except TypeError:
+                pass
+        return _raw_get_uc()
+
+    def send_request(request: Any, fn: Callable, account: Optional[int] = None):
+        if _raw_send_req is None:
+            raise RuntimeError("send_request unavailable")
+        if account is not None:
+            try:
+                return _raw_send_req(request, fn, account=account)
+            except TypeError:
+                pass
+        return _raw_send_req(request, fn)
 
 
 # ---------------------------------------------------------------------------
@@ -1462,27 +1562,42 @@ class ChatPulsePlugin(BasePlugin):
         if not ANDROID_ENV:
             return
 
-        self._diag("INFO", f"Chat Pulse v{__version__} loading...")
+        self._diag("INFO", f"Chat Pulse v{__version__} loading...", force=True)
+        for imp_err in _IMPORT_ERRORS:
+            self._diag("ERROR", imp_err, force=True)
+
+        try:
+            import _sdk_version as _sv  # type: ignore
+            self._diag("INFO", f"SDK version: {getattr(_sv, '__version__', '?')}", force=True)
+        except Exception:
+            pass
 
         # 1. Register NotificationCenter observers on every active account
-        self._notif_delegate = _PulseNotificationDelegate(self)
+        try:
+            self._notif_delegate = _PulseNotificationDelegate(self)
+        except Exception as e:
+            self._notif_delegate = None
+            self._diag("ERROR", f"NotificationDelegate init failed: {e}", force=True)
+
         max_acc = 8
         try:
             max_acc = int(UserConfig.MAX_ACCOUNT_COUNT)
         except Exception:
             max_acc = 8
 
-        for acc in range(max_acc):
-            try:
-                cfg = get_user_config(acc)
-                if cfg and cfg.isClientActivated():
-                    nc = get_notification_center(acc)
-                    nc.addObserver(self._notif_delegate, NotificationCenter.didReceiveNewMessages)
-                    nc.addObserver(self._notif_delegate, NotificationCenter.messagesDidLoad)
-                    self._observed_accounts.append(acc)
-            except Exception as e:
-                self._diag("WARN", f"Observer failed for acc={acc}: {e}")
-        self._diag("INFO", f"Observed accounts: {self._observed_accounts}")
+        if self._notif_delegate is not None:
+            for acc in range(max_acc):
+                try:
+                    cfg = get_user_config(acc)
+                    if cfg and cfg.isClientActivated():
+                        nc = get_notification_center(acc)
+                        if nc is not None:
+                            nc.addObserver(self._notif_delegate, NotificationCenter.didReceiveNewMessages)
+                            nc.addObserver(self._notif_delegate, NotificationCenter.messagesDidLoad)
+                            self._observed_accounts.append(acc)
+                except Exception as e:
+                    self._diag("WARN", f"Observer failed for acc={acc}: {e}", force=True)
+        self._diag("INFO", f"Observed accounts: {self._observed_accounts}", force=True)
 
         # 2. Register Action Menu items (always accessible fallback)
         try:
