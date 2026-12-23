@@ -1,0 +1,2461 @@
+# -*- coding: utf-8 -*-
+"""
+Chat Pulse (Пульс чата) — exteraGram plugin.
+
+Minimalistic native pill in chat header and profile showing:
+- Current & best message streak (consecutive days)
+- Mini 7-day activity bar chart (native Android Views)
+- Average reply time (both yours and theirs)
+- Interactive BottomSheet with 7/14-day breakdown, 24h heat strip,
+  peak hour, history sync, and cross-chat streak leaderboard.
+
+All analytics are computed and stored 100% locally per account.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import threading
+import time
+import weakref
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+__id__ = "chat_pulse"
+__name__ = "Chat Pulse"
+__description__ = (
+    "Пульс чата: нативная пилюля в шапке и профиле с серией дней общения подряд, "
+    "мини-графиком активности за 7 дней и средним временем ответа. "
+    "Все данные считаются и хранятся локально."
+)
+__author__ = "@mf9whrfg"
+__version__ = "1.0.0"
+__app_version__ = ">=12.5.1"
+__sdk_version__ = ">=1.4.5.0"
+__requirements__ = []
+__category__ = ["chats", "appearance", "tools"]
+
+# ---------------------------------------------------------------------------
+# Constants & Defaults
+# ---------------------------------------------------------------------------
+
+SCHEMA_VERSION = 1
+MAX_SEEN_IDS = 450
+MAX_SCAN_PER_REQUEST = 100
+PILL_TAG = "chat_pulse_pill_view"
+DATA_DIR_NAME = "chat_pulse_data"
+SAVE_DEBOUNCE_MS = 2500
+
+GAP_CUTOFF_HOURS = (6, 12, 24, 48)
+SCAN_DEPTH_OPTIONS = (100, 250, 500)
+STYLE_FULL = 0
+STYLE_BARS = 1
+STYLE_COMPACT = 2
+
+ALIGN_END = 0
+ALIGN_CENTER = 1
+ALIGN_START = 2
+
+STREAK_ANY = 0
+STREAK_MUTUAL = 1
+
+LANG_AUTO = 0
+LANG_RU = 1
+LANG_EN = 2
+
+DEFAULT_SETTINGS = {
+    "language": LANG_AUTO,
+    "show_in_chat": True,
+    "show_in_profile": True,
+    "pill_style": STYLE_FULL,
+    "chat_align": ALIGN_END,
+    "chat_top_offset_dp": "6",
+    "profile_top_offset_dp": "8",
+    "track_private": True,
+    "track_groups": True,
+    "track_channels": False,
+    "track_bots": False,
+    "streak_mode": STREAK_ANY,
+    "reply_gap_index": 1,  # 12h
+    "auto_scan": True,
+    "scan_depth_index": 0,  # 100
+}
+
+# ---------------------------------------------------------------------------
+# Localization (RU / EN)
+# ---------------------------------------------------------------------------
+
+STRINGS: Dict[str, Dict[str, str]] = {
+    "ru": {
+        "menu_title": "Пульс чата",
+        "menu_subtext": "Серия, график и время ответа",
+        "sheet_title": "Пульс чата",
+        "streak_day_one": "день",
+        "streak_day_few": "дня",
+        "streak_day_many": "дней",
+        "streak_short": "дн",
+        "streak_active": "Серия активна сегодня",
+        "streak_at_risk": "Напишите сегодня, чтобы сохранить серию",
+        "streak_none": "Пока нет активной серии",
+        "best_streak": "Рекорд: {n} {unit}",
+        "active_days": "Активных дней: {n}",
+        "chart_title_7": "Активность за 7 дней",
+        "chart_title_14": "Активность за 14 дней",
+        "chart_legend_me": "Вы",
+        "chart_legend_them": "Собеседник",
+        "day_tap_info": "{date}: {total} сообщ. (вы: {out}, вам: {inc})",
+        "kpi_my_reply": "Ваш ср. ответ",
+        "kpi_their_reply": "Их ср. ответ",
+        "kpi_today_total": "Сегодня / всего",
+        "kpi_peak_hour": "Пиковый час",
+        "no_data": "—",
+        "heat_title": "Активность по часам",
+        "btn_sync": "Обновить из истории",
+        "btn_syncing": "Синхронизация…",
+        "btn_reset": "Сбросить",
+        "sync_done": "Проанализировано сообщений: {n}",
+        "sync_empty": "Новых сообщений не найдено",
+        "sync_error": "Не удалось загрузить историю: {err}",
+        "sync_unavailable": "Невозможно определить чат для синхронизации",
+        "reset_confirm_title": "Сбросить статистику чата?",
+        "reset_confirm_msg": "Локальные данные серии, графика и времени ответа для этого чата будут удалены.",
+        "reset_done": "Статистика чата сброшена",
+        "reset_all_title": "Сбросить всю статистику?",
+        "reset_all_msg": "Будут удалены локальные данные Chat Pulse для текущего аккаунта.",
+        "reset_all_done": "Вся локальная статистика очищена",
+        "cancel": "Отмена",
+        "confirm": "Сбросить",
+        "close": "Закрыть",
+        "export_done": "Статистика скопирована в буфер обмена",
+        "export_saved": "Сохранено: {path}",
+        "export_empty": "Пока нет данных для экспорта",
+        "leaderboard_title": "Топ чатов по сериям",
+        "leaderboard_empty": "Пока нет отслеживаемых чатов. Откройте любой диалог или включите авто-сканирование.",
+        "leaderboard_row_sub": "Рекорд {best} {unit} · Всего {total} · Ответ {reply}",
+        "open_chat_stats": "Показать пульс",
+        "settings_overview": "Обзор",
+        "settings_leaderboard": "Топ чатов по сериям",
+        "settings_leaderboard_sub": "Открыть рейтинг локальных стриков",
+        "settings_display": "Пилюля и интерфейс",
+        "settings_show_chat": "Показывать в шапке чата",
+        "settings_show_chat_sub": "Компактная пилюля под верхней панелью чата",
+        "settings_show_profile": "Показывать в профиле",
+        "settings_show_profile_sub": "Нативный бейдж со статистикой в профиле",
+        "settings_style": "Стиль пилюли",
+        "style_full": "Полный (серия + график + ответ)",
+        "style_bars": "Серия + мини-график",
+        "style_compact": "Компактный (серия + ответ)",
+        "settings_align": "Выравнивание в чате",
+        "align_end": "Справа",
+        "align_center": "По центру",
+        "align_start": "Слева",
+        "settings_chat_offset": "Доп. отступ сверху в чате (dp)",
+        "settings_chat_offset_sub": "Сдвиг пилюли вниз от верхней панели (по умолчанию 6)",
+        "settings_profile_offset": "Доп. отступ сверху в профиле (dp)",
+        "settings_profile_offset_sub": "Сдвиг пилюли в экране профиля (по умолчанию 8)",
+        "settings_lang": "Язык интерфейса",
+        "lang_auto": "Авто (как в Telegram)",
+        "lang_ru": "Русский",
+        "lang_en": "English",
+        "settings_tracking": "Отслеживание",
+        "settings_track_private": "Личные чаты",
+        "settings_track_groups": "Группы и супергруппы",
+        "settings_track_channels": "Каналы",
+        "settings_track_bots": "Боты",
+        "settings_streak_mode": "Условие серии",
+        "mode_any": "Любое сообщение",
+        "mode_mutual": "Только взаимные дни (вы + собеседник)",
+        "settings_gap": "Макс. пауза для времени ответа",
+        "settings_auto_scan": "Авто-сканирование при первом открытии",
+        "settings_auto_scan_sub": "Разово подтянуть недавнюю историю, чтобы график не был пустым",
+        "settings_scan_depth": "Глубина сканирования истории",
+        "settings_data": "Данные и приватность",
+        "settings_export": "Экспорт статистики (JSON)",
+        "settings_export_sub": "Сохранить файл и скопировать краткую сводку",
+        "settings_reset_all": "Очистить все локальные данные",
+        "settings_divider": "Все вычисления выполняются локально на устройстве. Данные не отправляются на сторонние серверы.",
+        "min_short": "м",
+        "hour_short": "ч",
+        "day_short": "д",
+        "less_min": "<1м",
+        "msgs_short": "сообщ.",
+        "weekdays": "Пн,Вт,Ср,Чт,Пт,Сб,Вс",
+        "avg_per_day": "В среднем {n}/день",
+    },
+    "en": {
+        "menu_title": "Chat Pulse",
+        "menu_subtext": "Streak, chart & reply time",
+        "sheet_title": "Chat Pulse",
+        "streak_day_one": "day",
+        "streak_day_few": "days",
+        "streak_day_many": "days",
+        "streak_short": "d",
+        "streak_active": "Streak active today",
+        "streak_at_risk": "Send a message today to keep the streak",
+        "streak_none": "No active streak yet",
+        "best_streak": "Best: {n} {unit}",
+        "active_days": "Active days: {n}",
+        "chart_title_7": "7-day activity",
+        "chart_title_14": "14-day activity",
+        "chart_legend_me": "You",
+        "chart_legend_them": "Them",
+        "day_tap_info": "{date}: {total} msgs (you: {out}, them: {inc})",
+        "kpi_my_reply": "Your avg reply",
+        "kpi_their_reply": "Their avg reply",
+        "kpi_today_total": "Today / total",
+        "kpi_peak_hour": "Peak hour",
+        "no_data": "—",
+        "heat_title": "Activity by hour",
+        "btn_sync": "Sync history",
+        "btn_syncing": "Syncing…",
+        "btn_reset": "Reset",
+        "sync_done": "Scanned messages: {n}",
+        "sync_empty": "No new messages found",
+        "sync_error": "Failed to load history: {err}",
+        "sync_unavailable": "Cannot determine chat for sync",
+        "reset_confirm_title": "Reset chat stats?",
+        "reset_confirm_msg": "Local streak, chart, and reply time data for this chat will be deleted.",
+        "reset_done": "Chat statistics reset",
+        "reset_all_title": "Clear all statistics?",
+        "reset_all_msg": "All local Chat Pulse data for the current account will be removed.",
+        "reset_all_done": "All local statistics cleared",
+        "cancel": "Cancel",
+        "confirm": "Reset",
+        "close": "Close",
+        "export_done": "Stats summary copied to clipboard",
+        "export_saved": "Saved: {path}",
+        "export_empty": "No stats to export yet",
+        "leaderboard_title": "Top Chat Streaks",
+        "leaderboard_empty": "No tracked chats yet. Open a chat or enable auto-scan.",
+        "leaderboard_row_sub": "Best {best} {unit} · Total {total} · Reply {reply}",
+        "open_chat_stats": "Open pulse",
+        "settings_overview": "Overview",
+        "settings_leaderboard": "Top Chat Streaks",
+        "settings_leaderboard_sub": "Open local streak leaderboard",
+        "settings_display": "Pill & Display",
+        "settings_show_chat": "Show in chat header",
+        "settings_show_chat_sub": "Compact pill anchored below the chat top bar",
+        "settings_show_profile": "Show in profile",
+        "settings_show_profile_sub": "Native badge with stats on the profile screen",
+        "settings_style": "Pill style",
+        "style_full": "Full (streak + chart + reply)",
+        "style_bars": "Streak + mini chart",
+        "style_compact": "Compact (streak + reply)",
+        "settings_align": "Chat pill alignment",
+        "align_end": "Right",
+        "align_center": "Center",
+        "align_start": "Left",
+        "settings_chat_offset": "Extra chat top offset (dp)",
+        "settings_chat_offset_sub": "Vertical shift below chat top bar (default 6)",
+        "settings_profile_offset": "Extra profile top offset (dp)",
+        "settings_profile_offset_sub": "Vertical shift inside profile screen (default 8)",
+        "settings_lang": "Interface language",
+        "lang_auto": "Auto (follow Telegram)",
+        "lang_ru": "Русский",
+        "lang_en": "English",
+        "settings_tracking": "Tracking",
+        "settings_track_private": "Private chats",
+        "settings_track_groups": "Groups & supergroups",
+        "settings_track_channels": "Channels",
+        "settings_track_bots": "Bots",
+        "settings_streak_mode": "Streak rule",
+        "mode_any": "Any message",
+        "mode_mutual": "Mutual days only (you + them)",
+        "settings_gap": "Max reply gap cutoff",
+        "settings_auto_scan": "Auto-scan on first open",
+        "settings_auto_scan_sub": "Fetch recent history once so charts aren't empty",
+        "settings_scan_depth": "History scan depth",
+        "settings_data": "Data & Privacy",
+        "settings_export": "Export statistics (JSON)",
+        "settings_export_sub": "Save JSON file and copy summary",
+        "settings_reset_all": "Clear all local data",
+        "settings_divider": "All analytics run 100% locally on your device. Nothing leaves Telegram.",
+        "min_short": "m",
+        "hour_short": "h",
+        "day_short": "d",
+        "less_min": "<1m",
+        "msgs_short": "msgs",
+        "weekdays": "Mon,Tue,Wed,Thu,Fri,Sat,Sun",
+        "avg_per_day": "Avg {n}/day",
+    },
+}
+
+
+def plural_day_unit(count: int, lang: str) -> str:
+    s = STRINGS.get(lang, STRINGS["en"])
+    if lang != "ru":
+        return s["streak_day_one"] if count == 1 else s["streak_day_many"]
+    n = abs(int(count)) % 100
+    n1 = n % 10
+    if 11 <= n <= 19:
+        return s["streak_day_many"]
+    if n1 == 1:
+        return s["streak_day_one"]
+    if 2 <= n1 <= 4:
+        return s["streak_day_few"]
+    return s["streak_day_many"]
+
+
+def format_duration(seconds: Optional[float], lang: str) -> str:
+    s = STRINGS.get(lang, STRINGS["en"])
+    if seconds is None or seconds < 0:
+        return s["no_data"]
+    sec = int(round(seconds))
+    if sec < 60:
+        return s["less_min"]
+    minutes = sec // 60
+    if minutes < 60:
+        return f"{minutes}{s['min_short']}"
+    hours = minutes // 60
+    rem_min = minutes % 60
+    if hours < 24:
+        if rem_min == 0:
+            return f"{hours}{s['hour_short']}"
+        return f"{hours}{s['hour_short']} {rem_min}{s['min_short']}"
+    days = hours // 24
+    rem_h = hours % 24
+    if rem_h == 0:
+        return f"{days}{s['day_short']}"
+    return f"{days}{s['day_short']} {rem_h}{s['hour_short']}"
+
+
+def argb_with_alpha(color: int, alpha: int) -> int:
+    """Return a signed 32-bit Android ARGB int with the requested alpha (0..255)."""
+    a = max(0, min(255, int(alpha)))
+    rgb = int(color) & 0x00FFFFFF
+    val = (a << 24) | rgb
+    return val if val < 0x80000000 else val - 0x100000000
+
+
+def rgb_to_signed_argb(hex_rgb: int, alpha: int = 255) -> int:
+    return argb_with_alpha(hex_rgb, alpha)
+
+
+def is_color_dark(color: int) -> bool:
+    u = int(color) & 0xFFFFFFFF
+    r = (u >> 16) & 0xFF
+    g = (u >> 8) & 0xFF
+    b = u & 0xFF
+    luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+    return luminance < 0.5
+
+
+def streak_tier(streak: int) -> Tuple[str, int, str]:
+    """Return (glyph, rgb_hex_accent, tier_name) for a given streak length."""
+    if streak >= 100:
+        return ("👑", 0x9C6ADE, "legend")
+    if streak >= 30:
+        return ("🔥", 0xFF5A36, "inferno")
+    if streak >= 7:
+        return ("🔥", 0xFF8A00, "hot")
+    if streak >= 3:
+        return ("🔥", 0xF5A623, "warm")
+    if streak >= 1:
+        return ("•", 0x2AABEE, "spark")
+    return ("•", 0x8E9AA6, "idle")
+
+
+def parse_offset_dp(raw: Any, default: int = 6, min_v: int = -20, max_v: int = 160) -> int:
+    try:
+        v = int(str(raw).strip())
+    except Exception:
+        return default
+    return max(min_v, min(max_v, v))
+
+
+def local_day_key(timestamp: int, tz: Optional[_dt.tzinfo] = None) -> str:
+    dt = _dt.datetime.fromtimestamp(int(timestamp), tz=tz)
+    return dt.strftime("%Y-%m-%d")
+
+
+def local_hour(timestamp: int, tz: Optional[_dt.tzinfo] = None) -> int:
+    dt = _dt.datetime.fromtimestamp(int(timestamp), tz=tz)
+    return dt.hour
+
+
+# ---------------------------------------------------------------------------
+# Pure Python Analytics & Storage Engine (100% unit-testable without Android)
+# ---------------------------------------------------------------------------
+
+
+def _empty_dialog_record() -> Dict[str, Any]:
+    return {
+        "days": {},           # "YYYY-MM-DD": [in_count, out_count]
+        "hours": [0] * 24,    # message counts by local hour
+        "reply_them": [0, 0], # [sum_seconds, count]
+        "reply_me": [0, 0],   # [sum_seconds, count]
+        "last_msg": None,     # [ts, is_out, msg_id]
+        "seen_ids": [],       # bounded list of recent message IDs (int)
+        "total_in": 0,
+        "total_out": 0,
+        "first_ts": 0,
+        "last_scan_ts": 0,
+        "title": "",
+        "kind": "private",    # private | group | channel | bot
+    }
+
+
+def _date_to_ordinal(day_key: str) -> Optional[int]:
+    try:
+        return _dt.date.fromisoformat(day_key).toordinal()
+    except Exception:
+        return None
+
+
+def compute_streaks(
+    days_map: Dict[str, List[int]],
+    today: Optional[_dt.date] = None,
+    mode: int = STREAK_ANY,
+) -> Dict[str, Any]:
+    """Compute current streak, best streak, at-risk flag, and active day count."""
+    if today is None:
+        today = _dt.date.today()
+
+    today_ord = today.toordinal()
+    active_ordinals: List[int] = []
+    for day_key, counts in (days_map or {}).items():
+        if not counts or len(counts) < 2:
+            continue
+        inc = int(counts[0] or 0)
+        out = int(counts[1] or 0)
+        is_active = (inc > 0 and out > 0) if mode == STREAK_MUTUAL else (inc + out > 0)
+        if not is_active:
+            continue
+        ord_val = _date_to_ordinal(day_key)
+        if ord_val is not None:
+            active_ordinals.append(ord_val)
+
+    if not active_ordinals:
+        return {
+            "current": 0,
+            "best": 0,
+            "active_today": False,
+            "at_risk": False,
+            "active_days": 0,
+        }
+
+    active_set = set(active_ordinals)
+    sorted_ords = sorted(active_set)
+
+    # Best streak scan
+    best = 1
+    run = 1
+    for i in range(1, len(sorted_ords)):
+        if sorted_ords[i] == sorted_ords[i - 1] + 1:
+            run += 1
+            if run > best:
+                best = run
+        else:
+            run = 1
+
+    # Current streak: allow continuing from yesterday if today has no message yet
+    active_today = today_ord in active_set
+    at_risk = False
+    current = 0
+    if active_today:
+        cursor = today_ord
+        while cursor in active_set:
+            current += 1
+            cursor -= 1
+    elif (today_ord - 1) in active_set:
+        at_risk = True
+        cursor = today_ord - 1
+        while cursor in active_set:
+            current += 1
+            cursor -= 1
+
+    return {
+        "current": current,
+        "best": max(best, current),
+        "active_today": active_today,
+        "at_risk": at_risk,
+        "active_days": len(active_set),
+    }
+
+
+def build_daily_series(
+    days_map: Dict[str, List[int]],
+    num_days: int = 7,
+    today: Optional[_dt.date] = None,
+    weekdays_str: str = "Mon,Tue,Wed,Thu,Fri,Sat,Sun",
+) -> List[Dict[str, Any]]:
+    if today is None:
+        today = _dt.date.today()
+    labels = [x.strip() for x in weekdays_str.split(",")]
+    if len(labels) != 7:
+        labels = ["M", "T", "W", "T", "F", "S", "S"]
+
+    series: List[Dict[str, Any]] = []
+    for delta in range(num_days - 1, -1, -1):
+        d = today - _dt.timedelta(days=delta)
+        key = d.isoformat()
+        counts = (days_map or {}).get(key) or [0, 0]
+        inc = int(counts[0] or 0)
+        out = int(counts[1] or 0)
+        series.append(
+            {
+                "date": key,
+                "label": labels[d.weekday()],
+                "short_date": d.strftime("%d.%m"),
+                "in": inc,
+                "out": out,
+                "total": inc + out,
+                "is_today": delta == 0,
+            }
+        )
+    return series
+
+
+class AccountStatsStore:
+    """Thread-safe local JSON analytics store for a single Telegram account."""
+
+    def __init__(
+        self,
+        account: int,
+        file_path: Optional[str] = None,
+        reader: Optional[Callable[[str], Optional[str]]] = None,
+        writer: Optional[Callable[[str, str], None]] = None,
+        tz: Optional[_dt.tzinfo] = None,
+    ) -> None:
+        self.account = int(account)
+        self.file_path = file_path
+        self._reader = reader
+        self._writer = writer
+        self._tz = tz
+        self._lock = threading.RLock()
+        self.dialogs: Dict[str, Dict[str, Any]] = {}
+        self.dirty = False
+
+    def load(self) -> None:
+        with self._lock:
+            if not self.file_path:
+                return
+            raw: Optional[str] = None
+            if self._reader is not None:
+                raw = self._reader(self.file_path)
+            elif os.path.exists(self.file_path):
+                with open(self.file_path, "r", encoding="utf-8") as fh:
+                    raw = fh.read()
+            if not raw:
+                return
+            try:
+                data = json.loads(raw)
+            except Exception:
+                return
+            if isinstance(data, dict) and isinstance(data.get("dialogs"), dict):
+                self.dialogs = {}
+                for k, v in data["dialogs"].items():
+                    if isinstance(v, dict):
+                        rec = _empty_dialog_record()
+                        rec.update(v)
+                        # Ensure normalized types
+                        if not isinstance(rec.get("days"), dict):
+                            rec["days"] = {}
+                        hours = rec.get("hours")
+                        if not isinstance(hours, list) or len(hours) != 24:
+                            rec["hours"] = [0] * 24
+                        if not isinstance(rec.get("seen_ids"), list):
+                            rec["seen_ids"] = []
+                        if not isinstance(rec.get("reply_them"), list) or len(rec["reply_them"]) != 2:
+                            rec["reply_them"] = [0, 0]
+                        if not isinstance(rec.get("reply_me"), list) or len(rec["reply_me"]) != 2:
+                            rec["reply_me"] = [0, 0]
+                        self.dialogs[str(k)] = rec
+            self.dirty = False
+
+    def save(self) -> bool:
+        with self._lock:
+            if not self.file_path or not self.dirty:
+                return False
+            payload = json.dumps(
+                {
+                    "schema": SCHEMA_VERSION,
+                    "account": self.account,
+                    "updated_at": int(time.time()),
+                    "dialogs": self.dialogs,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            if self._writer is not None:
+                self._writer(self.file_path, payload)
+            else:
+                parent = os.path.dirname(self.file_path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                with open(self.file_path, "w", encoding="utf-8") as fh:
+                    fh.write(payload)
+            self.dirty = False
+            return True
+
+    def _get_or_create(self, dialog_id: int) -> Dict[str, Any]:
+        key = str(int(dialog_id))
+        rec = self.dialogs.get(key)
+        if rec is None:
+            rec = _empty_dialog_record()
+            self.dialogs[key] = rec
+        return rec
+
+    def _remember_id(self, rec: Dict[str, Any], msg_id: int) -> bool:
+        """Return True if msg_id is newly recorded, False if already seen."""
+        seen = rec["seen_ids"]
+        if msg_id in seen:
+            return False
+        seen.append(msg_id)
+        if len(seen) > MAX_SEEN_IDS:
+            # Keep highest / most recent message IDs
+            seen.sort()
+            del seen[: len(seen) - MAX_SEEN_IDS]
+        return True
+
+    def ingest_messages(
+        self,
+        dialog_id: int,
+        messages: List[Tuple[int, int, bool]],
+        max_gap_seconds: int = 12 * 3600,
+        title: str = "",
+        kind: str = "",
+        mark_scanned: bool = False,
+    ) -> int:
+        """
+        Ingest a batch of (msg_id, timestamp_sec, is_out) tuples for dialog_id.
+        Sorts chronologically so reply-time turn deltas are exact even for backfills.
+        Returns count of newly added messages.
+        """
+        if not messages:
+            if mark_scanned:
+                with self._lock:
+                    rec = self._get_or_create(dialog_id)
+                    rec["last_scan_ts"] = int(time.time())
+                    if title:
+                        rec["title"] = title
+                    if kind:
+                        rec["kind"] = kind
+                    self.dirty = True
+            return 0
+
+        # Deduplicate inside the incoming batch first
+        dedup: Dict[int, Tuple[int, int, bool]] = {}
+        for item in messages:
+            if not item or len(item) < 3:
+                continue
+            mid, ts, is_out = int(item[0]), int(item[1]), bool(item[2])
+            if mid <= 0 or ts <= 0:
+                continue
+            dedup[mid] = (mid, ts, is_out)
+
+        ordered = sorted(dedup.values(), key=lambda x: (x[1], x[0]))
+        if not ordered:
+            return 0
+
+        added = 0
+        with self._lock:
+            rec = self._get_or_create(dialog_id)
+            if title:
+                rec["title"] = title
+            if kind:
+                rec["kind"] = kind
+
+            seen_set = set(rec["seen_ids"])
+            new_items = [m for m in ordered if m[0] not in seen_set]
+
+            if new_items:
+                prev_last = rec.get("last_msg")
+                prev_ts = int(prev_last[0]) if prev_last else 0
+                prev_out = bool(prev_last[1]) if prev_last else False
+
+                # For pure historical backfill earlier than existing messages,
+                # measure reply turns inside the chronological batch itself.
+                batch_prev_ts = 0
+                batch_prev_out = False
+
+                for mid, ts, is_out in new_items:
+                    if not self._remember_id(rec, mid):
+                        continue
+                    added += 1
+
+                    dkey = local_day_key(ts, tz=self._tz)
+                    day_entry = rec["days"].get(dkey)
+                    if day_entry is None:
+                        day_entry = [0, 0]
+                        rec["days"][dkey] = day_entry
+
+                    if is_out:
+                        day_entry[1] = int(day_entry[1]) + 1
+                        rec["total_out"] = int(rec["total_out"]) + 1
+                    else:
+                        day_entry[0] = int(day_entry[0]) + 1
+                        rec["total_in"] = int(rec["total_in"]) + 1
+
+                    h = local_hour(ts, tz=self._tz)
+                    if 0 <= h < 24:
+                        rec["hours"][h] = int(rec["hours"][h]) + 1
+
+                    if rec["first_ts"] == 0 or ts < rec["first_ts"]:
+                        rec["first_ts"] = ts
+
+                    # Reply-time turn calculation
+                    ref_ts, ref_out = (0, False)
+                    if batch_prev_ts > 0 and ts >= batch_prev_ts:
+                        ref_ts, ref_out = batch_prev_ts, batch_prev_out
+                    if prev_ts > ref_ts and ts >= prev_ts:
+                        ref_ts, ref_out = prev_ts, prev_out
+
+                    if ref_ts > 0 and ref_out != is_out:
+                        delta = ts - ref_ts
+                        if 0 <= delta <= max_gap_seconds:
+                            bucket_key = "reply_me" if is_out else "reply_them"
+                            rec[bucket_key][0] = int(rec[bucket_key][0]) + delta
+                            rec[bucket_key][1] = int(rec[bucket_key][1]) + 1
+
+                    batch_prev_ts = ts
+                    batch_prev_out = is_out
+                    if ts >= prev_ts:
+                        prev_ts = ts
+                        prev_out = is_out
+                        rec["last_msg"] = [ts, is_out, mid]
+
+                self.dirty = True
+
+            if mark_scanned:
+                rec["last_scan_ts"] = int(time.time())
+                self.dirty = True
+
+        return added
+
+    def needs_auto_scan(self, dialog_id: int) -> bool:
+        with self._lock:
+            rec = self.dialogs.get(str(int(dialog_id)))
+            return rec is None or int(rec.get("last_scan_ts", 0)) == 0
+
+    def reset_dialog(self, dialog_id: int) -> bool:
+        with self._lock:
+            key = str(int(dialog_id))
+            if key in self.dialogs:
+                del self.dialogs[key]
+                self.dirty = True
+                return True
+            return False
+
+    def clear_all(self) -> None:
+        with self._lock:
+            self.dialogs = {}
+            self.dirty = True
+
+    def get_snapshot(
+        self,
+        dialog_id: int,
+        streak_mode: int = STREAK_ANY,
+        lang: str = "ru",
+        today: Optional[_dt.date] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            rec = self.dialogs.get(str(int(dialog_id)))
+            if rec is None:
+                rec = _empty_dialog_record()
+
+            days_copy = {k: [int(v[0]), int(v[1])] for k, v in rec["days"].items()}
+            hours_copy = [int(h) for h in rec["hours"]]
+            r_them = (int(rec["reply_them"][0]), int(rec["reply_them"][1]))
+            r_me = (int(rec["reply_me"][0]), int(rec["reply_me"][1]))
+            total_in = int(rec.get("total_in", 0))
+            total_out = int(rec.get("total_out", 0))
+            title = str(rec.get("title") or "")
+            kind = str(rec.get("kind") or "private")
+            last_scan_ts = int(rec.get("last_scan_ts", 0))
+
+        if today is None:
+            today = _dt.datetime.now(tz=self._tz).date()
+
+        streaks = compute_streaks(days_copy, today=today, mode=streak_mode)
+        weekdays_str = STRINGS.get(lang, STRINGS["en"])["weekdays"]
+        series_7 = build_daily_series(days_copy, num_days=7, today=today, weekdays_str=weekdays_str)
+        series_14 = build_daily_series(days_copy, num_days=14, today=today, weekdays_str=weekdays_str)
+
+        avg_them = (r_them[0] / r_them[1]) if r_them[1] > 0 else None
+        avg_me = (r_me[0] / r_me[1]) if r_me[1] > 0 else None
+        # Combined average for compact pill
+        comb_sum = r_them[0] + r_me[0]
+        comb_cnt = r_them[1] + r_me[1]
+        avg_combined = (comb_sum / comb_cnt) if comb_cnt > 0 else None
+
+        total = total_in + total_out
+        today_entry = days_copy.get(today.isoformat()) or [0, 0]
+        today_count = int(today_entry[0]) + int(today_entry[1])
+        avg_per_day = round(total / streaks["active_days"], 1) if streaks["active_days"] > 0 else 0.0
+
+        peak_hour: Optional[int] = None
+        max_h = max(hours_copy) if hours_copy else 0
+        if max_h > 0:
+            peak_hour = hours_copy.index(max_h)
+
+        glyph, color_hex, tier = streak_tier(streaks["current"])
+
+        return {
+            "dialog_id": int(dialog_id),
+            "title": title,
+            "kind": kind,
+            "streak": streaks["current"],
+            "best": streaks["best"],
+            "active_today": streaks["active_today"],
+            "at_risk": streaks["at_risk"],
+            "active_days": streaks["active_days"],
+            "tier": tier,
+            "glyph": glyph,
+            "tier_color": color_hex,
+            "series_7": series_7,
+            "series_14": series_14,
+            "hours": hours_copy,
+            "peak_hour": peak_hour,
+            "avg_reply_them": avg_them,
+            "avg_reply_me": avg_me,
+            "avg_reply_combined": avg_combined,
+            "reply_them_samples": r_them[1],
+            "reply_me_samples": r_me[1],
+            "total_in": total_in,
+            "total_out": total_out,
+            "total": total,
+            "today_count": today_count,
+            "avg_per_day": avg_per_day,
+            "last_scan_ts": last_scan_ts,
+        }
+
+    def get_leaderboard(
+        self,
+        streak_mode: int = STREAK_ANY,
+        lang: str = "ru",
+        limit: int = 20,
+        today: Optional[_dt.date] = None,
+    ) -> List[Dict[str, Any]]:
+        with self._lock:
+            ids = [int(k) for k in self.dialogs.keys() if k.lstrip("-").isdigit()]
+        items: List[Dict[str, Any]] = []
+        for did in ids:
+            snap = self.get_snapshot(did, streak_mode=streak_mode, lang=lang, today=today)
+            if snap["total"] <= 0:
+                continue
+            items.append(snap)
+        items.sort(key=lambda s: (s["streak"], s["best"], s["total"]), reverse=True)
+        return items[:limit]
+
+    def export_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "schema": SCHEMA_VERSION,
+                "account": self.account,
+                "exported_at": int(time.time()),
+                "dialogs": json.loads(json.dumps(self.dialogs)),
+            }
+
+
+# ---------------------------------------------------------------------------
+# Android / exteraGram SDK Imports (guarded for desktop unit tests)
+# ---------------------------------------------------------------------------
+
+ANDROID_ENV = False
+BasePlugin = object  # type: ignore
+MethodHook = object  # type: ignore
+
+try:
+    from android.content.res import ColorStateList
+    from android.graphics import Typeface
+    from android.graphics.drawable import GradientDrawable, RippleDrawable
+    from android.text import TextUtils
+    from android.util import TypedValue
+    from android.view import Gravity, View
+    from android.widget import (
+        FrameLayout,
+        LinearLayout,
+        ScrollView,
+        TextView,
+    )
+
+    from org.telegram.messenger import (
+        AndroidUtilities,
+        LocaleController,
+        NotificationCenter,
+        UserConfig,
+        UserObject,
+    )
+    from org.telegram.tgnet import TLRPC
+    from org.telegram.ui.ActionBar import ActionBar, BottomSheet, Theme
+    from org.telegram.ui.Components import LayoutHelper
+
+    from android_utils import OnClickListener, copy_to_clipboard, run_on_ui_thread
+    from base_plugin import BasePlugin, MenuItemData, MenuItemType, MethodHook
+    from client_utils import (
+        PLUGINS_QUEUE,
+        NotificationCenterDelegate,
+        get_last_fragment,
+        get_messages_controller,
+        get_notification_center,
+        get_selected_account,
+        get_user_config,
+        run_on_queue,
+        send_request,
+    )
+    from file_utils import ensure_dir_exists, get_plugins_dir, read_file, write_file
+    from hook_utils import get_method, get_private_field
+    from ui.alert import AlertDialogBuilder
+    from ui.bulletin import BulletinHelper
+    from ui.settings import Divider, Header, Input, Selector, Switch, Text
+
+    ANDROID_ENV = True
+except Exception:
+    ANDROID_ENV = False
+
+
+# ---------------------------------------------------------------------------
+# Android UI Helpers
+# ---------------------------------------------------------------------------
+
+
+def _dp(val: float) -> int:
+    return int(AndroidUtilities.dp(float(val)))
+
+
+def _theme_color(key: int, fallback: int = 0xFF2AABEE) -> int:
+    try:
+        return int(Theme.getColor(key))
+    except Exception:
+        return rgb_to_signed_argb(fallback)
+
+
+def _make_rounded_bg(color: int, radius_dp: float, stroke_color: int = 0, stroke_dp: float = 0.0) -> Any:
+    d = GradientDrawable()
+    d.setShape(GradientDrawable.RECTANGLE)
+    d.setCornerRadius(float(_dp(radius_dp)))
+    d.setColor(int(color))
+    if stroke_dp > 0 and stroke_color != 0:
+        d.setStroke(max(1, _dp(stroke_dp)), int(stroke_color))
+    return d
+
+
+def _make_clickable_rounded_bg(
+    color: int,
+    radius_dp: float,
+    ripple_color: int,
+    stroke_color: int = 0,
+    stroke_dp: float = 0.0,
+) -> Any:
+    content = _make_rounded_bg(color, radius_dp, stroke_color, stroke_dp)
+    mask = _make_rounded_bg(rgb_to_signed_argb(0xFFFFFF, 255), radius_dp)
+    try:
+        return RippleDrawable(ColorStateList.valueOf(int(ripple_color)), content, mask)
+    except Exception:
+        return content
+
+
+def _make_text(
+    context: Any,
+    text: str,
+    size_sp: float,
+    color: int,
+    bold: bool = False,
+    single_line: bool = True,
+) -> Any:
+    tv = TextView(context)
+    tv.setText(str(text))
+    tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, float(size_sp))
+    tv.setTextColor(int(color))
+    tv.setIncludeFontPadding(False)
+    if bold:
+        try:
+            tv.setTypeface(AndroidUtilities.bold())
+        except Exception:
+            tv.setTypeface(Typeface.DEFAULT_BOLD)
+    if single_line:
+        tv.setSingleLine(True)
+        tv.setEllipsize(TextUtils.TruncateAt.END)
+    return tv
+
+
+def _extract_dialog_id_from_fragment(fragment: Any) -> int:
+    if fragment is None:
+        return 0
+    try:
+        did = int(fragment.getDialogId())
+        if did != 0:
+            return did
+    except Exception:
+        pass
+    try:
+        did = get_private_field(fragment, "dialog_id")
+        if did:
+            return int(did)
+    except Exception:
+        pass
+    try:
+        uid = get_private_field(fragment, "userId")
+        if uid:
+            return int(uid)
+        cid = get_private_field(fragment, "chatId")
+        if cid:
+            return -int(cid)
+    except Exception:
+        pass
+    return 0
+
+
+def _fragment_account(fragment: Any) -> int:
+    try:
+        return int(fragment.getCurrentAccount())
+    except Exception:
+        return int(get_selected_account())
+
+
+def _safe_message_tuple(msg_obj: Any) -> Optional[Tuple[int, int, bool]]:
+    """Extract (id, timestamp, is_out) from MessageObject or TLRPC.Message, skipping service msgs."""
+    if msg_obj is None:
+        return None
+    try:
+        # MessageObject wrapper
+        owner = getattr(msg_obj, "messageOwner", None)
+        if owner is not None:
+            if getattr(owner, "action", None) is not None:
+                return None
+            if hasattr(msg_obj, "isSponsored") and msg_obj.isSponsored():
+                return None
+            mid = int(msg_obj.getId())
+            ts = int(getattr(owner, "date", 0))
+            is_out = bool(msg_obj.isOutOwner()) if hasattr(msg_obj, "isOutOwner") else bool(getattr(owner, "out", False))
+            if mid > 0 and ts > 0:
+                return (mid, ts, is_out)
+            return None
+
+        # Raw TLRPC.Message
+        if getattr(msg_obj, "action", None) is not None:
+            return None
+        mid = int(getattr(msg_obj, "id", 0))
+        ts = int(getattr(msg_obj, "date", 0))
+        is_out = bool(getattr(msg_obj, "out", False))
+        if mid > 0 and ts > 0:
+            return (mid, ts, is_out)
+    except Exception:
+        return None
+    return None
+
+
+def _classify_dialog(account: int, dialog_id: int) -> Tuple[str, str]:
+    """Return (kind, display_title) for a dialog_id on account."""
+    kind = "private"
+    title = ""
+    try:
+        mc = get_messages_controller(account)
+        if dialog_id > 0:
+            user = mc.getUser(dialog_id)
+            if user is not None:
+                if bool(getattr(user, "bot", False)):
+                    kind = "bot"
+                try:
+                    title = str(UserObject.getUserName(user) or "").strip()
+                except Exception:
+                    fn = str(getattr(user, "first_name", "") or "")
+                    ln = str(getattr(user, "last_name", "") or "")
+                    title = f"{fn} {ln}".strip()
+        elif dialog_id < 0:
+            chat = mc.getChat(-dialog_id)
+            if chat is not None:
+                is_channel = bool(getattr(chat, "broadcast", False))
+                kind = "channel" if is_channel else "group"
+                title = str(getattr(chat, "title", "") or "").strip()
+    except Exception:
+        pass
+    return (kind, title)
+
+
+# ---------------------------------------------------------------------------
+# NotificationCenter Delegate & Xposed Hooks
+# ---------------------------------------------------------------------------
+
+if ANDROID_ENV:
+
+    class _PulseNotificationDelegate(NotificationCenterDelegate):
+        def __init__(self, plugin: "ChatPulsePlugin") -> None:
+            super().__init__()
+            self._plugin = plugin
+
+        def didReceivedNotification(self, notif_id: int, account: int, args) -> None:
+            try:
+                if notif_id == NotificationCenter.didReceiveNewMessages:
+                    self._plugin._on_did_receive_new_messages(int(account), args)
+                elif notif_id == NotificationCenter.messagesDidLoad:
+                    self._plugin._on_messages_did_load(int(account), args)
+            except Exception as e:
+                self._plugin.logger.debug(f"Notification error: {e}")
+
+    class _ChatResumeHook(MethodHook):
+        def __init__(self, plugin: "ChatPulsePlugin") -> None:
+            self._plugin = plugin
+
+        def after_hooked_method(self, param) -> None:
+            self._plugin._schedule_attach_pill(param.thisObject, is_profile=False)
+
+    class _ChatDestroyHook(MethodHook):
+        def __init__(self, plugin: "ChatPulsePlugin") -> None:
+            self._plugin = plugin
+
+        def before_hooked_method(self, param) -> None:
+            self._plugin._detach_pill(param.thisObject)
+
+    class _ProfileResumeHook(MethodHook):
+        def __init__(self, plugin: "ChatPulsePlugin") -> None:
+            self._plugin = plugin
+
+        def after_hooked_method(self, param) -> None:
+            self._plugin._schedule_attach_pill(param.thisObject, is_profile=True)
+
+    class _ProfileUpdateHook(MethodHook):
+        def __init__(self, plugin: "ChatPulsePlugin") -> None:
+            self._plugin = plugin
+
+        def after_hooked_method(self, param) -> None:
+            self._plugin._schedule_attach_pill(param.thisObject, is_profile=True)
+
+    class _ProfileDestroyHook(MethodHook):
+        def __init__(self, plugin: "ChatPulsePlugin") -> None:
+            self._plugin = plugin
+
+        def before_hooked_method(self, param) -> None:
+            self._plugin._detach_pill(param.thisObject)
+
+
+# ---------------------------------------------------------------------------
+# Main Plugin Class
+# ---------------------------------------------------------------------------
+
+
+class ChatPulsePlugin(BasePlugin):
+    """exteraGram plugin rendering local chat streak, 7-day mini chart & avg reply time."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._stores: Dict[int, AccountStatsStore] = {}
+        self._stores_lock = threading.RLock()
+        self._save_scheduled: Dict[int, bool] = {}
+        self._notif_delegate: Any = None
+        self._observed_accounts: List[int] = []
+        self._active_fragments: List[Tuple[Any, bool]] = []  # (weakref, is_profile)
+        self._hooks: List[Any] = []
+        self._scanning_dialogs: set = set()
+        self._menu_ids: List[str] = []
+
+    # ---- Localization & Settings helpers ---------------------------------
+
+    def _lang(self) -> str:
+        pref = int(self.get_setting("language", LANG_AUTO))
+        if pref == LANG_RU:
+            return "ru"
+        if pref == LANG_EN:
+            return "en"
+        try:
+            loc = LocaleController.getInstance().getCurrentLocale()
+            code = str(loc.getLanguage()).lower() if loc else "en"
+            if code in ("ru", "uk", "be", "kk"):
+                return "ru"
+        except Exception:
+            pass
+        return "en"
+
+    def _t(self, key: str, **kwargs: Any) -> str:
+        lang = self._lang()
+        tmpl = STRINGS.get(lang, STRINGS["en"]).get(key) or STRINGS["en"].get(key, key)
+        if kwargs:
+            try:
+                return tmpl.format(**kwargs)
+            except Exception:
+                return tmpl
+        return tmpl
+
+    def _max_gap_seconds(self) -> int:
+        idx = int(self.get_setting("reply_gap_index", 1))
+        idx = max(0, min(len(GAP_CUTOFF_HOURS) - 1, idx))
+        return GAP_CUTOFF_HOURS[idx] * 3600
+
+    def _scan_depth(self) -> int:
+        idx = int(self.get_setting("scan_depth_index", 0))
+        idx = max(0, min(len(SCAN_DEPTH_OPTIONS) - 1, idx))
+        return SCAN_DEPTH_OPTIONS[idx]
+
+    def _should_track(self, account: int, dialog_id: int) -> Tuple[bool, str, str]:
+        if dialog_id == 0:
+            return (False, "private", "")
+        # Skip Saved Messages (self chat)
+        try:
+            me_id = int(get_user_config(account).getClientUserId())
+            if dialog_id == me_id:
+                return (False, "private", "")
+        except Exception:
+            pass
+        kind, title = _classify_dialog(account, dialog_id)
+        if kind == "private":
+            return (bool(self.get_setting("track_private", True)), kind, title)
+        if kind == "group":
+            return (bool(self.get_setting("track_groups", True)), kind, title)
+        if kind == "channel":
+            return (bool(self.get_setting("track_channels", False)), kind, title)
+        if kind == "bot":
+            return (bool(self.get_setting("track_bots", False)), kind, title)
+        return (True, kind, title)
+
+    # ---- Per-account Storage ---------------------------------------------
+
+    def _data_dir(self) -> str:
+        d = os.path.join(get_plugins_dir(), DATA_DIR_NAME)
+        ensure_dir_exists(d)
+        return d
+
+    def _store_for(self, account: int) -> AccountStatsStore:
+        acc = int(account)
+        with self._stores_lock:
+            store = self._stores.get(acc)
+            if store is None:
+                path = os.path.join(self._data_dir(), f"stats_acc_{acc}.json")
+                store = AccountStatsStore(
+                    account=acc,
+                    file_path=path,
+                    reader=read_file,
+                    writer=write_file,
+                )
+                try:
+                    store.load()
+                except Exception as e:
+                    self.logger.debug(f"Failed to load stats for acc {acc}: {e}")
+                self._stores[acc] = store
+            return store
+
+    def _schedule_save(self, account: int) -> None:
+        acc = int(account)
+        with self._stores_lock:
+            if self._save_scheduled.get(acc):
+                return
+            self._save_scheduled[acc] = True
+
+        def _flush() -> None:
+            with self._stores_lock:
+                self._save_scheduled[acc] = False
+                store = self._stores.get(acc)
+            if store is not None:
+                try:
+                    store.save()
+                except Exception as e:
+                    self.logger.debug(f"Save error acc {acc}: {e}")
+
+        run_on_queue(_flush, PLUGINS_QUEUE, SAVE_DEBOUNCE_MS)
+
+    def _flush_all_sync(self) -> None:
+        with self._stores_lock:
+            stores = list(self._stores.values())
+        for st in stores:
+            try:
+                st.save()
+            except Exception:
+                pass
+
+    # ---- Lifecycle -------------------------------------------------------
+
+    def on_plugin_load(self) -> None:
+        if not ANDROID_ENV:
+            return
+
+        # 1. Register NotificationCenter observers on every active account
+        self._notif_delegate = _PulseNotificationDelegate(self)
+        max_acc = 8
+        try:
+            max_acc = int(UserConfig.MAX_ACCOUNT_COUNT)
+        except Exception:
+            max_acc = 8
+
+        for acc in range(max_acc):
+            try:
+                cfg = get_user_config(acc)
+                if cfg and cfg.isClientActivated():
+                    nc = get_notification_center(acc)
+                    nc.addObserver(self._notif_delegate, NotificationCenter.didReceiveNewMessages)
+                    nc.addObserver(self._notif_delegate, NotificationCenter.messagesDidLoad)
+                    self._observed_accounts.append(acc)
+            except Exception:
+                pass
+
+        # 2. Register Action Menu items (always accessible fallback)
+        chat_menu_id = self.add_menu_item(
+            MenuItemData(
+                menu_type=MenuItemType.CHAT_ACTION_MENU,
+                text=self._t("menu_title"),
+                subtext=self._t("menu_subtext"),
+                icon="msg_stats",
+                priority=5,
+                on_click=self._on_menu_click,
+                on_long_click=self._on_menu_long_click,
+            )
+        )
+        profile_menu_id = self.add_menu_item(
+            MenuItemData(
+                menu_type=MenuItemType.PROFILE_ACTION_MENU,
+                text=self._t("menu_title"),
+                subtext=self._t("menu_subtext"),
+                icon="msg_stats",
+                priority=5,
+                on_click=self._on_menu_click,
+                on_long_click=self._on_menu_long_click,
+            )
+        )
+        for mid in (chat_menu_id, profile_menu_id):
+            if mid:
+                self._menu_ids.append(mid)
+
+        # 3. Install Xposed hooks for ChatActivity & ProfileActivity pill overlays
+        self._install_ui_hooks()
+        self.logger.info("Chat Pulse loaded successfully")
+
+    def on_plugin_unload(self) -> None:
+        if not ANDROID_ENV:
+            return
+
+        for acc in self._observed_accounts:
+            try:
+                nc = get_notification_center(acc)
+                if self._notif_delegate is not None:
+                    nc.removeObserver(self._notif_delegate, NotificationCenter.didReceiveNewMessages)
+                    nc.removeObserver(self._notif_delegate, NotificationCenter.messagesDidLoad)
+            except Exception:
+                pass
+        self._observed_accounts.clear()
+
+        for unhook in self._hooks:
+            try:
+                self.unhook_method(unhook)
+            except Exception:
+                pass
+        self._hooks.clear()
+
+        for ref, _ in list(self._active_fragments):
+            frag = ref()
+            if frag is not None:
+                self._detach_pill(frag)
+        self._active_fragments.clear()
+
+        self._flush_all_sync()
+        self.logger.info("Chat Pulse unloaded")
+
+    def _install_ui_hooks(self) -> None:
+        targets = [
+            ("org.telegram.ui.ChatActivity", "onResume", _ChatResumeHook(self)),
+            ("org.telegram.ui.ChatActivity", "onFragmentDestroy", _ChatDestroyHook(self)),
+            ("org.telegram.ui.ProfileActivity", "onResume", _ProfileResumeHook(self)),
+            ("org.telegram.ui.ProfileActivity", "onFragmentDestroy", _ProfileDestroyHook(self)),
+        ]
+        for cls_name, method_name, handler in targets:
+            try:
+                m = get_method(cls_name, method_name)
+                if m is not None:
+                    h = self.hook_method(m, handler)
+                    if h is not None:
+                        self._hooks.append(h)
+            except Exception as e:
+                self.logger.debug(f"Could not hook {cls_name}.{method_name}: {e}")
+
+        # Optional hook: refresh pill when ProfileActivity reloads profile data
+        try:
+            m_upd = get_method("org.telegram.ui.ProfileActivity", "updateProfileData", "boolean")
+            if m_upd is not None:
+                h = self.hook_method(m_upd, _ProfileUpdateHook(self))
+                if h is not None:
+                    self._hooks.append(h)
+        except Exception:
+            pass
+
+    # ---- Message Ingestion -----------------------------------------------
+
+    def _on_did_receive_new_messages(self, account: int, args) -> None:
+        if args is None or len(args) < 2:
+            return
+        # Skip scheduled messages if flag is present and True
+        if len(args) >= 3 and bool(args[2]):
+            return
+        dialog_id = int(args[0])
+        msg_list = args[1]
+        if msg_list is None:
+            return
+        self._process_java_messages(account, dialog_id, msg_list)
+
+    def _on_messages_did_load(self, account: int, args) -> None:
+        if args is None or len(args) < 3:
+            return
+        dialog_id = int(args[0])
+        msg_list = args[2]
+        if msg_list is None:
+            return
+        self._process_java_messages(account, dialog_id, msg_list)
+
+    def _process_java_messages(self, account: int, dialog_id: int, msg_list: Any) -> None:
+        should, kind, title = self._should_track(account, dialog_id)
+        if not should:
+            return
+
+        tuples: List[Tuple[int, int, bool]] = []
+        try:
+            size = int(msg_list.size())
+            for i in range(size):
+                tup = _safe_message_tuple(msg_list.get(i))
+                if tup is not None:
+                    tuples.append(tup)
+        except Exception:
+            return
+
+        if not tuples:
+            return
+
+        max_gap = self._max_gap_seconds()
+
+        def _ingest() -> None:
+            store = self._store_for(account)
+            added = store.ingest_messages(
+                dialog_id=dialog_id,
+                messages=tuples,
+                max_gap_seconds=max_gap,
+                title=title,
+                kind=kind,
+            )
+            if added > 0:
+                self._schedule_save(account)
+                self._refresh_visible_pills(account, dialog_id)
+
+        run_on_queue(_ingest, PLUGINS_QUEUE)
+
+    # ---- History Sync via TL_messages_getHistory -------------------------
+
+    def _scan_history(
+        self,
+        account: int,
+        dialog_id: int,
+        max_messages: Optional[int] = None,
+        on_done: Optional[Callable[[int, Optional[str]], None]] = None,
+    ) -> None:
+        if dialog_id == 0:
+            if on_done:
+                on_done(0, self._t("sync_unavailable"))
+            return
+
+        scan_key = (int(account), int(dialog_id))
+        if scan_key in self._scanning_dialogs:
+            return
+        self._scanning_dialogs.add(scan_key)
+
+        target_total = int(max_messages or self._scan_depth())
+        collected: List[Tuple[int, int, bool]] = []
+        kind, title = _classify_dialog(account, dialog_id)
+
+        try:
+            peer = get_messages_controller(account).getInputPeer(dialog_id)
+        except Exception as e:
+            self._scanning_dialogs.discard(scan_key)
+            if on_done:
+                on_done(0, str(e))
+            return
+
+        if peer is None:
+            self._scanning_dialogs.discard(scan_key)
+            if on_done:
+                on_done(0, self._t("sync_unavailable"))
+            return
+
+        def _finish(err: Optional[str] = None) -> None:
+            self._scanning_dialogs.discard(scan_key)
+            if err is not None:
+                if on_done:
+                    on_done(0, err)
+                return
+
+            max_gap = self._max_gap_seconds()
+
+            def _commit() -> None:
+                store = self._store_for(account)
+                added = store.ingest_messages(
+                    dialog_id=dialog_id,
+                    messages=collected,
+                    max_gap_seconds=max_gap,
+                    title=title,
+                    kind=kind,
+                    mark_scanned=True,
+                )
+                self._schedule_save(account)
+                self._refresh_visible_pills(account, dialog_id)
+                if on_done:
+                    on_done(added, None)
+
+            run_on_queue(_commit, PLUGINS_QUEUE)
+
+        def _fetch_page(offset_id: int) -> None:
+            remaining = target_total - len(collected)
+            if remaining <= 0:
+                _finish(None)
+                return
+
+            req = TLRPC.TL_messages_getHistory()
+            req.peer = peer
+            req.offset_id = int(offset_id)
+            req.offset_date = 0
+            req.add_offset = 0
+            req.limit = min(MAX_SCAN_PER_REQUEST, remaining)
+            req.max_id = 0
+            req.min_id = 0
+            req.hash = 0
+
+            def _cb(response, error) -> None:
+                if error is not None or response is None:
+                    err_txt = getattr(error, "text", None) or "API error"
+                    _finish(str(err_txt) if not collected else None)
+                    return
+
+                try:
+                    msgs = response.messages
+                    count = int(msgs.size()) if msgs is not None else 0
+                except Exception:
+                    _finish(None)
+                    return
+
+                if count <= 0:
+                    _finish(None)
+                    return
+
+                min_id = offset_id
+                for i in range(count):
+                    raw = msgs.get(i)
+                    tup = _safe_message_tuple(raw)
+                    if tup is not None:
+                        collected.append(tup)
+                    try:
+                        rid = int(getattr(raw, "id", 0))
+                        if rid > 0 and (min_id == 0 or rid < min_id):
+                            min_id = rid
+                    except Exception:
+                        pass
+
+                if count < req.limit or len(collected) >= target_total or min_id == offset_id:
+                    _finish(None)
+                else:
+                    _fetch_page(min_id)
+
+            try:
+                send_request(req, _cb, account=account)
+            except Exception as e:
+                _finish(str(e))
+
+        _fetch_page(0)
+
+    # ---- Pill Overlay Management -----------------------------------------
+
+    def _track_fragment(self, fragment: Any, is_profile: bool) -> None:
+        cleaned: List[Tuple[Any, bool]] = []
+        found = False
+        for ref, prof in self._active_fragments:
+            obj = ref()
+            if obj is not None:
+                if obj is fragment:
+                    found = True
+                cleaned.append((ref, prof))
+        if not found:
+            cleaned.append((weakref.ref(fragment), is_profile))
+        self._active_fragments = cleaned
+
+    def _refresh_visible_pills(self, account: int, dialog_id: int) -> None:
+        def _ui() -> None:
+            for ref, is_profile in list(self._active_fragments):
+                frag = ref()
+                if frag is None:
+                    continue
+                try:
+                    if _fragment_account(frag) == account and _extract_dialog_id_from_fragment(frag) == dialog_id:
+                        self._attach_or_update_pill(frag, is_profile=is_profile)
+                except Exception:
+                    pass
+
+        run_on_ui_thread(_ui)
+
+    def _schedule_attach_pill(self, fragment: Any, is_profile: bool) -> None:
+        if fragment is None:
+            return
+        self._track_fragment(fragment, is_profile)
+        run_on_ui_thread(lambda: self._attach_or_update_pill(fragment, is_profile=is_profile), 60)
+
+    def _detach_pill(self, fragment: Any) -> None:
+        if fragment is None:
+            return
+
+        def _ui() -> None:
+            try:
+                root = fragment.getFragmentView()
+                if root is None:
+                    return
+                existing = root.findViewWithTag(PILL_TAG)
+                if existing is not None:
+                    parent = existing.getParent()
+                    if parent is not None:
+                        parent.removeView(existing)
+            except Exception:
+                pass
+
+        run_on_ui_thread(_ui)
+
+    def _attach_or_update_pill(self, fragment: Any, is_profile: bool) -> None:
+        try:
+            setting_key = "show_in_profile" if is_profile else "show_in_chat"
+            if not bool(self.get_setting(setting_key, True)):
+                self._detach_pill(fragment)
+                return
+
+            root = fragment.getFragmentView()
+            if root is None or not isinstance(root, FrameLayout):
+                return
+            context = root.getContext()
+            if context is None:
+                return
+
+            account = _fragment_account(fragment)
+            dialog_id = _extract_dialog_id_from_fragment(fragment)
+            should, kind, title = self._should_track(account, dialog_id)
+            if not should:
+                self._detach_pill(fragment)
+                return
+
+            store = self._store_for(account)
+            streak_mode = int(self.get_setting("streak_mode", STREAK_ANY))
+            lang = self._lang()
+            snap = store.get_snapshot(dialog_id, streak_mode=streak_mode, lang=lang)
+            if title and not snap["title"]:
+                snap["title"] = title
+
+            # One-time auto-scan on first open if enabled
+            if bool(self.get_setting("auto_scan", True)) and store.needs_auto_scan(dialog_id):
+                self._scan_history(account, dialog_id)
+
+            # Remove previous pill view so updates cleanly re-theme & re-layout
+            old = root.findViewWithTag(PILL_TAG)
+            if old is not None:
+                root.removeView(old)
+
+            pill = self._build_pill_view(context, snap, lang)
+            pill.setTag(PILL_TAG)
+
+            def _on_pill_click(_v) -> None:
+                self._open_pulse_sheet(account, dialog_id, fragment)
+
+            pill.setOnClickListener(OnClickListener(_on_pill_click))
+
+            # Compute safe top margin below ActionBar (and pinned bar in ChatActivity)
+            bar_h = int(ActionBar.getCurrentActionBarHeight())
+            status_h = 0
+            try:
+                ab = fragment.getActionBar()
+                if ab is not None and ab.getOccupyStatusBar():
+                    status_h = int(AndroidUtilities.statusBarHeight)
+            except Exception:
+                status_h = 0
+
+            extra_top = parse_offset_dp(
+                self.get_setting("profile_top_offset_dp" if is_profile else "chat_top_offset_dp", "8" if is_profile else "6"),
+                default=8 if is_profile else 6,
+            )
+
+            pinned_offset = 0
+            if not is_profile:
+                try:
+                    fcv = get_private_field(fragment, "fragmentContextView")
+                    if fcv is not None and int(fcv.getVisibility()) == View.VISIBLE:
+                        sh = 0
+                        try:
+                            sh = _dp(float(fcv.getStyleHeight()))
+                        except Exception:
+                            sh = _dp(36)
+                        if sh > 0 and int(fcv.getHeight()) > 0:
+                            pinned_offset = max(sh, int(fcv.getHeight()))
+                except Exception:
+                    pinned_offset = 0
+
+            top_margin = bar_h + status_h + pinned_offset + _dp(extra_top)
+
+            if is_profile:
+                gravity = Gravity.TOP | Gravity.END
+                left_m, right_m = 0, _dp(12)
+            else:
+                align = int(self.get_setting("chat_align", ALIGN_END))
+                if align == ALIGN_CENTER:
+                    gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL
+                    left_m, right_m = 0, 0
+                elif align == ALIGN_START:
+                    gravity = Gravity.TOP | Gravity.START
+                    left_m, right_m = _dp(12), 0
+                else:
+                    gravity = Gravity.TOP | Gravity.END
+                    left_m, right_m = 0, _dp(12)
+
+            lp = FrameLayout.LayoutParams(
+                LayoutHelper.WRAP_CONTENT,
+                LayoutHelper.WRAP_CONTENT,
+                gravity,
+            )
+            lp.topMargin = top_margin
+            lp.leftMargin = left_m
+            lp.rightMargin = right_m
+
+            try:
+                pill.setElevation(float(_dp(3)))
+            except Exception:
+                pass
+
+            root.addView(pill, lp)
+            pill.bringToFront()
+        except Exception as e:
+            self.logger.debug(f"Failed to attach pill: {e}")
+
+    def _build_pill_view(self, context: Any, snap: Dict[str, Any], lang: str) -> Any:
+        bg_base = _theme_color(Theme.key_windowBackgroundWhite, 0xFFFFFF)
+        dark = is_color_dark(bg_base)
+
+        surface = argb_with_alpha(bg_base, 232 if dark else 238)
+        border = rgb_to_signed_argb(0xFFFFFF, 28) if dark else rgb_to_signed_argb(0x000000, 18)
+        ripple = rgb_to_signed_argb(0xFFFFFF, 40) if dark else rgb_to_signed_argb(0x000000, 22)
+        text_primary = _theme_color(Theme.key_windowBackgroundWhiteBlackText, 0xFFFFFF if dark else 0x111111) if hasattr(Theme, "key_windowBackgroundWhiteBlackText") else _theme_color(Theme.key_dialogTextBlack, 0xFFFFFF if dark else 0x111111)
+        text_secondary = _theme_color(Theme.key_windowBackgroundWhiteGrayText, 0x8E9AA6)
+        tier_rgb = int(snap["tier_color"])
+        accent = rgb_to_signed_argb(tier_rgb, 255)
+        bar_idle = rgb_to_signed_argb(0xFFFFFF, 32) if dark else rgb_to_signed_argb(0x000000, 24)
+
+        pill = LinearLayout(context)
+        pill.setOrientation(LinearLayout.HORIZONTAL)
+        pill.setGravity(Gravity.CENTER_VERTICAL)
+        pill.setPadding(_dp(9), _dp(5), _dp(9), _dp(5))
+        pill.setBackground(_make_clickable_rounded_bg(surface, 16.0, ripple, border, 0.8))
+
+        style = int(self.get_setting("pill_style", STYLE_FULL))
+        streak = int(snap["streak"])
+        at_risk = bool(snap["at_risk"])
+
+        # 1. Flame/tier badge + streak count
+        glyph_str = f"{snap['glyph']} " if snap["glyph"] != "•" else ""
+        if streak > 0:
+            streak_label = f"{glyph_str}{streak}"
+            st_color = rgb_to_signed_argb(0xF5A623, 255) if at_risk else text_primary
+        else:
+            streak_label = "0"
+            st_color = text_secondary
+
+        # Colored dot for low/idle streak
+        if snap["glyph"] == "•":
+            dot = View(context)
+            dot.setBackground(_make_rounded_bg(accent, 4.0))
+            dot_lp = LinearLayout.LayoutParams(_dp(6), _dp(6))
+            dot_lp.rightMargin = _dp(5)
+            pill.addView(dot, dot_lp)
+
+        streak_tv = _make_text(context, streak_label, 12.0, st_color, bold=True)
+        pill.addView(streak_tv)
+
+        # 2. Mini 7-day bar chart (real Android Views!)
+        if style in (STYLE_FULL, STYLE_BARS):
+            chart_wrap = LinearLayout(context)
+            chart_wrap.setOrientation(LinearLayout.HORIZONTAL)
+            chart_wrap.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL)
+            chart_lp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, _dp(13))
+            chart_lp.leftMargin = _dp(7)
+            chart_lp.rightMargin = _dp(7 if style == STYLE_FULL else 1)
+
+            series = snap["series_7"]
+            max_val = max((d["total"] for d in series), default=0)
+            for idx, day in enumerate(series):
+                val = int(day["total"])
+                if val <= 0 or max_val <= 0:
+                    bh = _dp(3)
+                    bcolor = bar_idle
+                else:
+                    ratio = val / float(max_val)
+                    bh = max(_dp(4), int(round(_dp(13) * ratio)))
+                    alpha = 255 if day["is_today"] else 165
+                    bcolor = rgb_to_signed_argb(tier_rgb, alpha)
+
+                bar = View(context)
+                bar.setBackground(_make_rounded_bg(bcolor, 1.5))
+                blp = LinearLayout.LayoutParams(_dp(2.6), bh)
+                if idx > 0:
+                    blp.leftMargin = _dp(1.8)
+                chart_wrap.addView(bar, blp)
+
+            pill.addView(chart_wrap, chart_lp)
+
+        # 3. Avg reply time
+        if style in (STYLE_FULL, STYLE_COMPACT):
+            if style == STYLE_COMPACT:
+                sep = _make_text(context, " · ", 11.0, text_secondary, bold=False)
+                pill.addView(sep)
+            reply_txt = format_duration(snap["avg_reply_combined"], lang)
+            rep_tv = _make_text(context, reply_txt, 11.0, text_secondary, bold=False)
+            pill.addView(rep_tv)
+
+        return pill
+
+    # ---- Interactive Pulse BottomSheet -----------------------------------
+
+    def _on_menu_click(self, context: Dict[str, Any]) -> None:
+        fragment = context.get("fragment") or get_last_fragment()
+        account = int(context.get("account", _fragment_account(fragment) if fragment else get_selected_account()))
+        dialog_id = int(context.get("dialog_id", 0) or 0)
+        if dialog_id == 0:
+            uid = int(context.get("userId", 0) or 0)
+            cid = int(context.get("chatId", 0) or 0)
+            dialog_id = uid if uid else (-cid if cid else _extract_dialog_id_from_fragment(fragment))
+        if dialog_id == 0:
+            BulletinHelper.show_error(self._t("sync_unavailable"), fragment)
+            return
+        self._open_pulse_sheet(account, dialog_id, fragment)
+
+    def _on_menu_long_click(self, context: Dict[str, Any]) -> None:
+        fragment = context.get("fragment") or get_last_fragment()
+        account = int(context.get("account", _fragment_account(fragment) if fragment else get_selected_account()))
+        dialog_id = int(context.get("dialog_id", 0) or 0)
+        if dialog_id == 0:
+            dialog_id = _extract_dialog_id_from_fragment(fragment)
+        if dialog_id == 0:
+            BulletinHelper.show_error(self._t("sync_unavailable"), fragment)
+            return
+        BulletinHelper.show_info(self._t("btn_syncing"), fragment)
+
+        def _done(added: int, err: Optional[str]) -> None:
+            if err:
+                BulletinHelper.show_error(self._t("sync_error", err=err), fragment)
+            elif added > 0:
+                BulletinHelper.show_success(self._t("sync_done", n=added), fragment)
+            else:
+                BulletinHelper.show_info(self._t("sync_empty"), fragment)
+
+        self._scan_history(account, dialog_id, on_done=_done)
+
+    def _open_pulse_sheet(self, account: int, dialog_id: int, fragment: Any, days_view: int = 7) -> None:
+        def _ui() -> None:
+            try:
+                frag = fragment or get_last_fragment()
+                if frag is None:
+                    return
+                activity = frag.getParentActivity()
+                if activity is None:
+                    return
+
+                lang = self._lang()
+                store = self._store_for(account)
+                streak_mode = int(self.get_setting("streak_mode", STREAK_ANY))
+                snap = store.get_snapshot(dialog_id, streak_mode=streak_mode, lang=lang)
+                _, live_title = _classify_dialog(account, dialog_id)
+                display_title = live_title or snap["title"] or self._t("sheet_title")
+
+                bg = _theme_color(Theme.key_dialogBackground, 0xFFFFFF)
+                dark = is_color_dark(bg)
+                card_bg = rgb_to_signed_argb(0xFFFFFF, 16) if dark else rgb_to_signed_argb(0x000000, 10)
+                text_main = _theme_color(Theme.key_dialogTextBlack, 0xFFFFFF if dark else 0x111111)
+                text_sub = _theme_color(Theme.key_dialogTextGray3, 0x8E9AA6)
+                tier_rgb = int(snap["tier_color"])
+                accent = rgb_to_signed_argb(tier_rgb, 255)
+                accent_soft = rgb_to_signed_argb(tier_rgb, 115)
+                accent_bg = rgb_to_signed_argb(tier_rgb, 34 if dark else 26)
+                ripple = rgb_to_signed_argb(0xFFFFFF, 35) if dark else rgb_to_signed_argb(0x000000, 18)
+                idle_bar = rgb_to_signed_argb(0xFFFFFF, 26) if dark else rgb_to_signed_argb(0x000000, 20)
+                red_color = rgb_to_signed_argb(0xE53935, 255)
+                btn_blue = _theme_color(Theme.key_featuredStickers_addButton, 0x2AABEE)
+
+                sheet_holder: Dict[str, Any] = {"sheet": None}
+
+                scroll = ScrollView(activity)
+                scroll.setVerticalScrollBarEnabled(False)
+
+                root = LinearLayout(activity)
+                root.setOrientation(LinearLayout.VERTICAL)
+                root.setPadding(_dp(18), _dp(10), _dp(18), _dp(20))
+                scroll.addView(root)
+
+                # Header row
+                header = LinearLayout(activity)
+                header.setOrientation(LinearLayout.VERTICAL)
+                header.setPadding(0, _dp(2), 0, _dp(12))
+                title_tv = _make_text(activity, display_title, 19.0, text_main, bold=True)
+                subtitle_tv = _make_text(activity, self._t("sheet_title"), 12.5, text_sub)
+                header.addView(title_tv)
+                sub_lp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT)
+                sub_lp.topMargin = _dp(2)
+                header.addView(subtitle_tv, sub_lp)
+                root.addView(header)
+
+                # Hero Streak Card
+                hero = LinearLayout(activity)
+                hero.setOrientation(LinearLayout.HORIZONTAL)
+                hero.setGravity(Gravity.CENTER_VERTICAL)
+                hero.setPadding(_dp(16), _dp(14), _dp(16), _dp(14))
+                hero.setBackground(_make_rounded_bg(accent_bg, 16.0, rgb_to_signed_argb(tier_rgb, 65), 0.8))
+
+                glyph_tv = _make_text(activity, snap["glyph"] if snap["glyph"] != "•" else "⚡", 32.0, accent, bold=True)
+                hero.addView(glyph_tv)
+
+                hero_text = LinearLayout(activity)
+                hero_text.setOrientation(LinearLayout.VERTICAL)
+                ht_lp = LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1.0)
+                ht_lp.leftMargin = _dp(12)
+
+                st_n = int(snap["streak"])
+                st_unit = plural_day_unit(st_n, lang)
+                hero_num = _make_text(activity, f"{st_n} {st_unit}", 22.0, text_main, bold=True)
+                if snap["active_today"]:
+                    status_msg = self._t("streak_active")
+                elif snap["at_risk"]:
+                    status_msg = self._t("streak_at_risk")
+                else:
+                    status_msg = self._t("streak_none")
+                hero_status = _make_text(activity, status_msg, 12.5, text_sub, single_line=False)
+                best_unit = plural_day_unit(int(snap["best"]), lang)
+                hero_meta = _make_text(
+                    activity,
+                    f"{self._t('best_streak', n=snap['best'], unit=best_unit)}  ·  {self._t('active_days', n=snap['active_days'])}",
+                    11.5,
+                    accent,
+                    bold=True,
+                )
+                hero_text.addView(hero_num)
+                ms_lp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT)
+                ms_lp.topMargin = _dp(2)
+                hero_text.addView(hero_status, ms_lp)
+                hm_lp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT)
+                hm_lp.topMargin = _dp(5)
+                hero_text.addView(hero_meta, hm_lp)
+                hero.addView(hero_text, ht_lp)
+                root.addView(hero)
+
+                # Chart Card (7 / 14 days toggle)
+                chart_card = LinearLayout(activity)
+                chart_card.setOrientation(LinearLayout.VERTICAL)
+                chart_card.setPadding(_dp(14), _dp(12), _dp(14), _dp(12))
+                chart_card.setBackground(_make_rounded_bg(card_bg, 14.0))
+                cc_lp = LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT)
+                cc_lp.topMargin = _dp(12)
+
+                chart_header = LinearLayout(activity)
+                chart_header.setOrientation(LinearLayout.HORIZONTAL)
+                chart_header.setGravity(Gravity.CENTER_VERTICAL)
+                ct_key = "chart_title_14" if days_view == 14 else "chart_title_7"
+                chart_title = _make_text(activity, self._t(ct_key), 13.5, text_main, bold=True)
+                chart_header.addView(chart_title, LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1.0))
+
+                # 7d / 14d pill switcher
+                def _switch_days(target_days: int) -> None:
+                    sh = sheet_holder.get("sheet")
+                    if sh is not None:
+                        sh.dismiss()
+                    self._open_pulse_sheet(account, dialog_id, frag, days_view=target_days)
+
+                toggle_label = (
+                    ("7д" if days_view == 14 else "14д")
+                    if lang == "ru"
+                    else ("7d" if days_view == 14 else "14d")
+                )
+                toggle_tv = _make_text(
+                    activity,
+                    toggle_label,
+                    11.5,
+                    accent,
+                    bold=True,
+                )
+                toggle_tv.setPadding(_dp(8), _dp(3), _dp(8), _dp(3))
+                toggle_tv.setBackground(_make_clickable_rounded_bg(accent_bg, 10.0, ripple))
+                toggle_tv.setOnClickListener(OnClickListener(lambda _v: _switch_days(7 if days_view == 14 else 14)))
+                chart_header.addView(toggle_tv)
+                chart_card.addView(chart_header)
+
+                series = snap["series_14"] if days_view == 14 else snap["series_7"]
+                max_total = max((d["total"] for d in series), default=0)
+
+                bars_row = LinearLayout(activity)
+                bars_row.setOrientation(LinearLayout.HORIZONTAL)
+                bars_row.setGravity(Gravity.BOTTOM)
+                bars_lp = LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, _dp(96))
+                bars_lp.topMargin = _dp(10)
+
+                max_bar_h = _dp(62)
+                for day in series:
+                    col = LinearLayout(activity)
+                    col.setOrientation(LinearLayout.VERTICAL)
+                    col.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL)
+                    col_lp = LinearLayout.LayoutParams(0, LayoutHelper.MATCH_PARENT, 1.0)
+                    col_lp.leftMargin = _dp(1.5 if days_view == 14 else 3)
+                    col_lp.rightMargin = _dp(1.5 if days_view == 14 else 3)
+
+                    total_d = int(day["total"])
+                    out_d = int(day["out"])
+                    inc_d = int(day["in"])
+
+                    if days_view == 7:
+                        cnt_lbl = _make_text(activity, str(total_d) if total_d > 0 else "", 9.5, text_sub)
+                        cnt_lbl.setGravity(Gravity.CENTER)
+                        cnt_lp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT)
+                        cnt_lp.bottomMargin = _dp(2)
+                        col.addView(cnt_lbl, cnt_lp)
+
+                    if total_d <= 0 or max_total <= 0:
+                        empty_bar = View(activity)
+                        empty_bar.setBackground(_make_rounded_bg(idle_bar, 3.0))
+                        col.addView(empty_bar, LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, _dp(4)))
+                    else:
+                        full_h = max(_dp(6), int(round(max_bar_h * (total_d / float(max_total)))))
+                        out_h = int(round(full_h * (out_d / float(total_d)))) if out_d > 0 else 0
+                        inc_h = max(0, full_h - out_h)
+
+                        stack = LinearLayout(activity)
+                        stack.setOrientation(LinearLayout.VERTICAL)
+                        if inc_h > 0:
+                            inc_v = View(activity)
+                            inc_v.setBackground(_make_rounded_bg(accent_soft, 3.0 if out_h == 0 else 2.5))
+                            stack.addView(inc_v, LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, inc_h))
+                        if out_h > 0:
+                            out_v = View(activity)
+                            out_v.setBackground(_make_rounded_bg(accent, 3.0 if inc_h == 0 else 2.5))
+                            olp = LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, out_h)
+                            if inc_h > 0:
+                                olp.topMargin = _dp(1)
+                            stack.addView(out_v, olp)
+                        col.addView(stack, LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, full_h))
+
+                    lbl_text = day["label"] if days_view == 7 else day["short_date"][:2]
+                    lbl_color = accent if day["is_today"] else text_sub
+                    day_lbl = _make_text(activity, lbl_text, 9.5 if days_view == 14 else 10.5, lbl_color, bold=bool(day["is_today"]))
+                    dl_lp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT)
+                    dl_lp.topMargin = _dp(4)
+                    col.addView(day_lbl, dl_lp)
+
+                    # Tap bar -> show exact counts bulletin
+                    d_snapshot = dict(day)
+
+                    def _bar_tap(_v, info=d_snapshot) -> None:
+                        BulletinHelper.show_info(
+                            self._t(
+                                "day_tap_info",
+                                date=info["short_date"],
+                                total=info["total"],
+                                out=info["out"],
+                                inc=info["in"],
+                            ),
+                            frag,
+                        )
+
+                    col.setOnClickListener(OnClickListener(_bar_tap))
+                    bars_row.addView(col, col_lp)
+
+                chart_card.addView(bars_row, bars_lp)
+
+                # Legend row
+                legend = LinearLayout(activity)
+                legend.setOrientation(LinearLayout.HORIZONTAL)
+                legend.setGravity(Gravity.CENTER_VERTICAL)
+                leg_lp = LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT)
+                leg_lp.topMargin = _dp(8)
+
+                for color_dot, label_key in ((accent, "chart_legend_me"), (accent_soft, "chart_legend_them")):
+                    d_v = View(activity)
+                    d_v.setBackground(_make_rounded_bg(color_dot, 3.0))
+                    dlp = LinearLayout.LayoutParams(_dp(7), _dp(7))
+                    dlp.rightMargin = _dp(4)
+                    legend.addView(d_v, dlp)
+                    ltv = _make_text(activity, self._t(label_key), 10.5, text_sub)
+                    llp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT)
+                    llp.rightMargin = _dp(12)
+                    legend.addView(ltv, llp)
+
+                avg_lbl = _make_text(activity, self._t("avg_per_day", n=snap["avg_per_day"]), 10.5, text_sub)
+                legend.addView(avg_lbl)
+                chart_card.addView(legend, leg_lp)
+                root.addView(chart_card, cc_lp)
+
+                # 2x2 KPI Grid
+                peak_txt = (
+                    f"{snap['peak_hour']:02d}:00"
+                    if snap["peak_hour"] is not None
+                    else self._t("no_data")
+                )
+                kpi_rows = [
+                    (
+                        (self._t("kpi_my_reply"), format_duration(snap["avg_reply_me"], lang)),
+                        (self._t("kpi_their_reply"), format_duration(snap["avg_reply_them"], lang)),
+                    ),
+                    (
+                        (self._t("kpi_today_total"), f"{snap['today_count']} / {snap['total']}"),
+                        (self._t("kpi_peak_hour"), peak_txt),
+                    ),
+                ]
+                for left_pair, right_pair in kpi_rows:
+                    row = LinearLayout(activity)
+                    row.setOrientation(LinearLayout.HORIZONTAL)
+                    row_lp = LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT)
+                    row_lp.topMargin = _dp(10)
+
+                    for idx, (lbl, val) in enumerate((left_pair, right_pair)):
+                        cell = LinearLayout(activity)
+                        cell.setOrientation(LinearLayout.VERTICAL)
+                        cell.setPadding(_dp(13), _dp(11), _dp(13), _dp(11))
+                        cell.setBackground(_make_rounded_bg(card_bg, 14.0))
+                        cell_lp = LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1.0)
+                        if idx == 0:
+                            cell_lp.rightMargin = _dp(5)
+                        else:
+                            cell_lp.leftMargin = _dp(5)
+                        cell.addView(_make_text(activity, lbl, 11.0, text_sub))
+                        val_tv = _make_text(activity, val, 16.5, text_main, bold=True)
+                        vlp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT)
+                        vlp.topMargin = _dp(3)
+                        cell.addView(val_tv, vlp)
+                        row.addView(cell, cell_lp)
+                    root.addView(row, row_lp)
+
+                # 24h mini heat strip
+                hours = snap["hours"]
+                max_h = max(hours) if hours else 0
+                if max_h > 0:
+                    heat_card = LinearLayout(activity)
+                    heat_card.setOrientation(LinearLayout.VERTICAL)
+                    heat_card.setPadding(_dp(14), _dp(10), _dp(14), _dp(10))
+                    heat_card.setBackground(_make_rounded_bg(card_bg, 14.0))
+                    hc_lp = LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT)
+                    hc_lp.topMargin = _dp(10)
+                    heat_card.addView(_make_text(activity, self._t("heat_title"), 11.5, text_sub))
+
+                    strip = LinearLayout(activity)
+                    strip.setOrientation(LinearLayout.HORIZONTAL)
+                    strip_lp = LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, _dp(14))
+                    strip_lp.topMargin = _dp(6)
+                    for h_idx, h_val in enumerate(hours):
+                        cell_h = View(activity)
+                        if h_val <= 0:
+                            c = idle_bar
+                        else:
+                            alpha = int(55 + 200 * (h_val / float(max_h)))
+                            c = rgb_to_signed_argb(tier_rgb, alpha)
+                        cell_h.setBackground(_make_rounded_bg(c, 2.0))
+                        hlp = LinearLayout.LayoutParams(0, LayoutHelper.MATCH_PARENT, 1.0)
+                        if h_idx > 0:
+                            hlp.leftMargin = _dp(1.5)
+                        strip.addView(cell_h, hlp)
+                    heat_card.addView(strip, strip_lp)
+
+                    ticks = LinearLayout(activity)
+                    ticks.setOrientation(LinearLayout.HORIZONTAL)
+                    tlp = LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT)
+                    tlp.topMargin = _dp(3)
+                    for idx, mark in enumerate(("00", "06", "12", "18", "23")):
+                        mtv = _make_text(activity, mark, 9.5, text_sub)
+                        if idx < 4:
+                            ticks.addView(mtv, LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1.0))
+                        else:
+                            ticks.addView(mtv)
+                    heat_card.addView(ticks, tlp)
+                    root.addView(heat_card, hc_lp)
+
+                # Action buttons row
+                actions = LinearLayout(activity)
+                actions.setOrientation(LinearLayout.HORIZONTAL)
+                act_lp = LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT)
+                act_lp.topMargin = _dp(14)
+
+                sync_btn = _make_text(activity, self._t("btn_sync"), 13.5, rgb_to_signed_argb(0xFFFFFF, 255), bold=True)
+                sync_btn.setGravity(Gravity.CENTER)
+                sync_btn.setPadding(_dp(14), _dp(11), _dp(14), _dp(11))
+                sync_btn.setBackground(_make_clickable_rounded_bg(btn_blue, 12.0, ripple))
+                sb_lp = LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1.5)
+                sb_lp.rightMargin = _dp(6)
+
+                def _do_sync(_v) -> None:
+                    sync_btn.setText(self._t("btn_syncing"))
+                    sync_btn.setEnabled(False)
+
+                    def _sync_done(added: int, err: Optional[str]) -> None:
+                        def _after_ui() -> None:
+                            sh = sheet_holder.get("sheet")
+                            if sh is not None:
+                                sh.dismiss()
+                            if err:
+                                BulletinHelper.show_error(self._t("sync_error", err=err), frag)
+                            elif added > 0:
+                                BulletinHelper.show_success(self._t("sync_done", n=added), frag)
+                            else:
+                                BulletinHelper.show_info(self._t("sync_empty"), frag)
+                            self._open_pulse_sheet(account, dialog_id, frag, days_view=days_view)
+
+                        run_on_ui_thread(_after_ui)
+
+                    self._scan_history(account, dialog_id, on_done=_sync_done)
+
+                sync_btn.setOnClickListener(OnClickListener(_do_sync))
+                actions.addView(sync_btn, sb_lp)
+
+                reset_btn = _make_text(activity, self._t("btn_reset"), 13.5, red_color, bold=True)
+                reset_btn.setGravity(Gravity.CENTER)
+                reset_btn.setPadding(_dp(14), _dp(11), _dp(14), _dp(11))
+                reset_btn.setBackground(
+                    _make_clickable_rounded_bg(rgb_to_signed_argb(0xE53935, 24), 12.0, ripple)
+                )
+                rb_lp = LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1.0)
+                rb_lp.leftMargin = _dp(6)
+
+                def _do_reset(_v) -> None:
+                    b = AlertDialogBuilder(activity)
+                    b.set_title(self._t("reset_confirm_title"))
+                    b.set_message(self._t("reset_confirm_msg"))
+
+                    def _confirm(dlg, _w) -> None:
+                        dlg.dismiss()
+                        store.reset_dialog(dialog_id)
+                        self._schedule_save(account)
+                        self._refresh_visible_pills(account, dialog_id)
+                        sh = sheet_holder.get("sheet")
+                        if sh is not None:
+                            sh.dismiss()
+                        BulletinHelper.show_success(self._t("reset_done"), frag)
+
+                    b.set_positive_button(self._t("confirm"), _confirm)
+                    b.make_button_red(AlertDialogBuilder.BUTTON_POSITIVE)
+                    b.set_negative_button(self._t("cancel"), lambda d, _w: d.dismiss())
+                    b.show()
+
+                reset_btn.setOnClickListener(OnClickListener(_do_reset))
+                actions.addView(reset_btn, rb_lp)
+                root.addView(actions, act_lp)
+
+                builder = BottomSheet.Builder(activity)
+                builder.setCustomView(scroll)
+                sheet = builder.show()
+                sheet_holder["sheet"] = sheet
+            except Exception as e:
+                self.logger.exception(f"Failed to open Chat Pulse sheet: {e}")
+
+        run_on_ui_thread(_ui)
+
+    # ---- Leaderboard Dialog ----------------------------------------------
+
+    def _open_leaderboard(self, _view=None) -> None:
+        def _ui() -> None:
+            frag = get_last_fragment()
+            if frag is None:
+                return
+            activity = frag.getParentActivity()
+            if activity is None:
+                return
+
+            account = int(get_selected_account())
+            lang = self._lang()
+            store = self._store_for(account)
+            streak_mode = int(self.get_setting("streak_mode", STREAK_ANY))
+            board = store.get_leaderboard(streak_mode=streak_mode, lang=lang, limit=25)
+
+            b = AlertDialogBuilder(activity)
+            b.set_title(self._t("leaderboard_title"))
+            if not board:
+                b.set_message(self._t("leaderboard_empty"))
+                b.set_positive_button(self._t("close"), lambda d, _w: d.dismiss())
+                b.show()
+                return
+
+            labels: List[str] = []
+            for idx, item in enumerate(board, start=1):
+                _, live_title = _classify_dialog(account, item["dialog_id"])
+                name = live_title or item["title"] or f"Chat {item['dialog_id']}"
+                unit = plural_day_unit(item["streak"], lang)
+                reply = format_duration(item["avg_reply_combined"], lang)
+                labels.append(f"{idx}. {item['glyph']} {name} — {item['streak']} {unit} ({reply})")
+
+            def _pick(dlg, which: int) -> None:
+                dlg.dismiss()
+                if 0 <= which < len(board):
+                    self._open_pulse_sheet(account, board[which]["dialog_id"], frag)
+
+            b.set_items(labels, _pick)
+            b.set_negative_button(self._t("close"), lambda d, _w: d.dismiss())
+            b.show()
+
+        run_on_ui_thread(_ui)
+
+    # ---- Export & Reset All ----------------------------------------------
+
+    def _export_stats(self, _view=None) -> None:
+        frag = get_last_fragment()
+        account = int(get_selected_account())
+        store = self._store_for(account)
+        data = store.export_dict()
+        if not data.get("dialogs"):
+            BulletinHelper.show_info(self._t("export_empty"), frag)
+            return
+
+        path = os.path.join(self._data_dir(), f"chat_pulse_export_acc_{account}.json")
+        try:
+            write_file(path, json.dumps(data, ensure_ascii=False, indent=2))
+        except Exception as e:
+            BulletinHelper.show_error(str(e), frag)
+            return
+
+        lang = self._lang()
+        board = store.get_leaderboard(streak_mode=int(self.get_setting("streak_mode", STREAK_ANY)), lang=lang, limit=5)
+        lines = [f"Chat Pulse ({len(data['dialogs'])} chats):"]
+        for item in board:
+            _, live_title = _classify_dialog(account, item["dialog_id"])
+            name = live_title or item["title"] or str(item["dialog_id"])
+            unit = plural_day_unit(item["streak"], lang)
+            lines.append(f"{item['glyph']} {name}: {item['streak']} {unit} | {format_duration(item['avg_reply_combined'], lang)}")
+        copy_to_clipboard("\n".join(lines))
+        BulletinHelper.show_success(self._t("export_saved", path=path), frag)
+
+    def _confirm_clear_all(self, _view=None) -> None:
+        frag = get_last_fragment()
+        if frag is None:
+            return
+        activity = frag.getParentActivity()
+        if activity is None:
+            return
+        account = int(get_selected_account())
+
+        b = AlertDialogBuilder(activity)
+        b.set_title(self._t("reset_all_title"))
+        b.set_message(self._t("reset_all_msg"))
+
+        def _confirm(dlg, _w) -> None:
+            dlg.dismiss()
+            store = self._store_for(account)
+            store.clear_all()
+            store.save()
+            BulletinHelper.show_success(self._t("reset_all_done"), frag)
+
+        b.set_positive_button(self._t("confirm"), _confirm)
+        b.make_button_red(AlertDialogBuilder.BUTTON_POSITIVE)
+        b.set_negative_button(self._t("cancel"), lambda d, _w: d.dismiss())
+        b.show()
+
+    # ---- Settings Screen -------------------------------------------------
+
+    def create_settings(self) -> List[Any]:
+        if not ANDROID_ENV:
+            return []
+
+        return [
+            Header(text=self._t("settings_overview")),
+            Text(
+                text=self._t("settings_leaderboard"),
+                subtext=self._t("settings_leaderboard_sub"),
+                icon="msg_stats",
+                on_click=self._open_leaderboard,
+            ),
+            Divider(),
+            Header(text=self._t("settings_display")),
+            Switch(
+                key="show_in_chat",
+                text=self._t("settings_show_chat"),
+                subtext=self._t("settings_show_chat_sub"),
+                default=True,
+                icon="msg_discussion",
+            ),
+            Switch(
+                key="show_in_profile",
+                text=self._t("settings_show_profile"),
+                subtext=self._t("settings_show_profile_sub"),
+                default=True,
+                icon="msg_contacts",
+            ),
+            Selector(
+                key="pill_style",
+                text=self._t("settings_style"),
+                default=STYLE_FULL,
+                items=[
+                    self._t("style_full"),
+                    self._t("style_bars"),
+                    self._t("style_compact"),
+                ],
+                icon="msg_palette",
+            ),
+            Selector(
+                key="chat_align",
+                text=self._t("settings_align"),
+                default=ALIGN_END,
+                items=[
+                    self._t("align_end"),
+                    self._t("align_center"),
+                    self._t("align_start"),
+                ],
+                icon="msg_list",
+            ),
+            Input(
+                key="chat_top_offset_dp",
+                text=self._t("settings_chat_offset"),
+                subtext=self._t("settings_chat_offset_sub"),
+                default="6",
+                icon="msg_settings",
+            ),
+            Input(
+                key="profile_top_offset_dp",
+                text=self._t("settings_profile_offset"),
+                subtext=self._t("settings_profile_offset_sub"),
+                default="8",
+                icon="msg_settings",
+            ),
+            Selector(
+                key="language",
+                text=self._t("settings_lang"),
+                default=LANG_AUTO,
+                items=[
+                    self._t("lang_auto"),
+                    self._t("lang_ru"),
+                    self._t("lang_en"),
+                ],
+                icon="msg_translate",
+                on_change=lambda _idx: self.set_setting("language", _idx, reload_settings=True),
+            ),
+            Divider(),
+            Header(text=self._t("settings_tracking")),
+            Switch(key="track_private", text=self._t("settings_track_private"), default=True, icon="msg_secret"),
+            Switch(key="track_groups", text=self._t("settings_track_groups"), default=True, icon="msg_groups"),
+            Switch(key="track_channels", text=self._t("settings_track_channels"), default=False, icon="msg_channel"),
+            Switch(key="track_bots", text=self._t("settings_track_bots"), default=False, icon="msg_bot"),
+            Selector(
+                key="streak_mode",
+                text=self._t("settings_streak_mode"),
+                default=STREAK_ANY,
+                items=[self._t("mode_any"), self._t("mode_mutual")],
+                icon="msg_reactions2",
+            ),
+            Selector(
+                key="reply_gap_index",
+                text=self._t("settings_gap"),
+                default=1,
+                items=[f"{h} h" if self._lang() == "en" else f"{h} ч" for h in GAP_CUTOFF_HOURS],
+                icon="msg_contacts_time",
+            ),
+            Switch(
+                key="auto_scan",
+                text=self._t("settings_auto_scan"),
+                subtext=self._t("settings_auto_scan_sub"),
+                default=True,
+                icon="msg_download",
+            ),
+            Selector(
+                key="scan_depth_index",
+                text=self._t("settings_scan_depth"),
+                default=0,
+                items=[str(d) for d in SCAN_DEPTH_OPTIONS],
+                icon="msg_search",
+            ),
+            Divider(),
+            Header(text=self._t("settings_data")),
+            Text(
+                text=self._t("settings_export"),
+                subtext=self._t("settings_export_sub"),
+                icon="msg_share",
+                accent=True,
+                on_click=self._export_stats,
+            ),
+            Text(
+                text=self._t("settings_reset_all"),
+                icon="msg_delete",
+                red=True,
+                on_click=self._confirm_clear_all,
+            ),
+            Divider(text=self._t("settings_divider")),
+        ]
