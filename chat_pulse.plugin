@@ -30,7 +30,7 @@ __description__ = (
     "Все данные считаются и хранятся локально."
 )
 __author__ = "@mf9whrfg"
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.4.0"
 __requirements__ = []
@@ -1351,19 +1351,25 @@ def _classify_dialog(account: int, dialog_id: int) -> Tuple[str, str]:
 
 if ANDROID_ENV:
 
-    class _PulseNotificationDelegate(NotificationCenterDelegate):
-        def __init__(self, plugin: "ChatPulsePlugin") -> None:
-            super().__init__()
-            self._plugin = plugin
+    def _create_notif_delegate(plugin: "ChatPulsePlugin") -> Any:
+        """Create a Chaquopy dynamic_proxy for NotificationCenterDelegate at runtime."""
+        from java import dynamic_proxy  # type: ignore
 
-        def didReceivedNotification(self, notif_id: int, account: int, args) -> None:
-            try:
-                if notif_id == NotificationCenter.didReceiveNewMessages:
-                    self._plugin._on_did_receive_new_messages(int(account), args)
-                elif notif_id == NotificationCenter.messagesDidLoad:
-                    self._plugin._on_messages_did_load(int(account), args)
-            except Exception as e:
-                self._plugin.logger.debug(f"Notification error: {e}")
+        class _PulseNotificationDelegate(dynamic_proxy(NotificationCenter.NotificationCenterDelegate)):
+            def __init__(self, plg: "ChatPulsePlugin") -> None:
+                super().__init__()
+                self._plugin = plg
+
+            def didReceivedNotification(self, notif_id: int, account: int, args) -> None:
+                try:
+                    if notif_id == NotificationCenter.didReceiveNewMessages:
+                        self._plugin._on_did_receive_new_messages(int(account), args)
+                    elif notif_id == NotificationCenter.messagesDidLoad:
+                        self._plugin._on_messages_did_load(int(account), args)
+                except Exception as e:
+                    self._plugin._diag("DEBUG", f"Notification error: {e}")
+
+        return _PulseNotificationDelegate(plugin)
 
     class _ChatResumeHook(MethodHook):
         def __init__(self, plugin: "ChatPulsePlugin") -> None:
@@ -1574,7 +1580,7 @@ class ChatPulsePlugin(BasePlugin):
 
         # 1. Register NotificationCenter observers on every active account
         try:
-            self._notif_delegate = _PulseNotificationDelegate(self)
+            self._notif_delegate = _create_notif_delegate(self)
         except Exception as e:
             self._notif_delegate = None
             self._diag("ERROR", f"NotificationDelegate init failed: {e}", force=True)
