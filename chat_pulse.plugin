@@ -30,7 +30,7 @@ __description__ = (
     "Все данные считаются и хранятся локально."
 )
 __author__ = "@mf9whrfg"
-__version__ = "1.1.2"
+__version__ = "1.1.3"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.4.0"
 __requirements__ = []
@@ -1082,9 +1082,77 @@ if ANDROID_ENV:
         _record_import_error("file_utils", _e)
 
     try:
-        from hook_utils import get_method, get_private_field  # type: ignore
+        import hook_utils as _hook_utils  # type: ignore
+
+        _raw_get_method = getattr(_hook_utils, "get_method", None)
+        _raw_get_private_field = getattr(_hook_utils, "get_private_field", None)
+        find_class = getattr(_hook_utils, "find_class", None)
     except Exception as _e:
         _record_import_error("hook_utils", _e)
+        _raw_get_method = None
+        _raw_get_private_field = None
+        find_class = None
+
+    _PRIMITIVE_TYPE_MAP = {
+        "boolean": "java.lang.Boolean",
+        "byte": "java.lang.Byte",
+        "char": "java.lang.Character",
+        "short": "java.lang.Short",
+        "int": "java.lang.Integer",
+        "long": "java.lang.Long",
+        "float": "java.lang.Float",
+        "double": "java.lang.Double",
+        "void": "java.lang.Void",
+    }
+
+    def _resolve_java_class(name_or_cls: Any) -> Any:
+        if not isinstance(name_or_cls, str):
+            return name_or_cls
+        from java import jclass  # type: ignore
+
+        if name_or_cls in _PRIMITIVE_TYPE_MAP:
+            return jclass(_PRIMITIVE_TYPE_MAP[name_or_cls]).TYPE
+        j_lang_cls = jclass("java.lang.Class")
+        loader = jclass("org.telegram.messenger.ApplicationLoader").applicationContext.getClassLoader()
+        return j_lang_cls.forName(name_or_cls, False, loader)
+
+    def get_method(cls_name: Any, method_name: str, *param_types: Any) -> Any:
+        if _raw_get_method is not None:
+            try:
+                m = _raw_get_method(cls_name, method_name, *param_types)
+                if m is not None:
+                    return m
+            except Exception:
+                pass
+        owner = _resolve_java_class(cls_name)
+        params = [_resolve_java_class(p) for p in param_types]
+        cur = owner
+        while cur is not None:
+            try:
+                m = cur.getDeclaredMethod(method_name, *params)
+                m.setAccessible(True)
+                return m
+            except Exception:
+                cur = cur.getSuperclass()
+        return None
+
+    def get_private_field(obj: Any, field_name: str) -> Any:
+        if _raw_get_private_field is not None:
+            try:
+                return _raw_get_private_field(obj, field_name)
+            except Exception:
+                pass
+        if obj is None:
+            return None
+        cur = obj.getClass()
+        while cur is not None:
+            try:
+                f = cur.getDeclaredField(field_name)
+                f.setAccessible(True)
+                return f.get(obj)
+            except Exception:
+                cur = cur.getSuperclass()
+        return None
 
     try:
         import client_utils as _client_utils  # type: ignore
@@ -1489,12 +1557,12 @@ class ChatPulsePlugin(BasePlugin):
 
     def _should_track(self, account: int, dialog_id: int) -> Tuple[bool, str, str]:
         if dialog_id == 0:
-            return (False, "private", "")
+            return (False, "zero", "")
         # Skip Saved Messages (self chat)
         try:
             me_id = int(get_user_config(account).getClientUserId())
             if dialog_id == me_id:
-                return (False, "private", "")
+                return (False, "saved_messages", "")
         except Exception:
             pass
         kind, title = _classify_dialog(account, dialog_id)
@@ -1607,32 +1675,37 @@ class ChatPulsePlugin(BasePlugin):
 
         # 2. Register Action Menu items (always accessible fallback)
         try:
-            chat_menu_id = self.add_menu_item(
-                MenuItemData(
-                    menu_type=MenuItemType.CHAT_ACTION_MENU,
-                    text=self._t("menu_title"),
-                    subtext=self._t("menu_subtext"),
-                    icon="msg_stats",
-                    priority=5,
-                    on_click=self._on_menu_click,
-                    on_long_click=self._on_menu_long_click,
-                )
-            )
-            profile_menu_id = self.add_menu_item(
-                MenuItemData(
-                    menu_type=MenuItemType.PROFILE_ACTION_MENU,
-                    text=self._t("menu_title"),
-                    subtext=self._t("menu_subtext"),
-                    icon="msg_stats",
-                    priority=5,
-                    on_click=self._on_menu_click,
-                    on_long_click=self._on_menu_long_click,
-                )
-            )
+            import inspect as _inspect
+
+            _mi_params = set()
+            try:
+                _mi_params = set(_inspect.signature(MenuItemData.__init__).parameters.keys())
+            except Exception:
+                pass
+            _supports_long_click = "on_long_click" in _mi_params
+
+            def _make_menu_item(menu_type: Any) -> Any:
+                kwargs = {
+                    "menu_type": menu_type,
+                    "text": self._t("menu_title"),
+                    "subtext": self._t("menu_subtext"),
+                    "icon": "msg_stats",
+                    "priority": 5,
+                    "on_click": self._on_menu_click,
+                }
+                if _supports_long_click:
+                    kwargs["on_long_click"] = self._on_menu_long_click
+                return MenuItemData(**kwargs)
+
+            chat_menu_id = self.add_menu_item(_make_menu_item(MenuItemType.CHAT_ACTION_MENU))
+            profile_menu_id = self.add_menu_item(_make_menu_item(MenuItemType.PROFILE_ACTION_MENU))
             for mid in (chat_menu_id, profile_menu_id):
                 if mid:
                     self._menu_ids.append(mid)
-            self._diag("INFO", f"Menu items registered: {len(self._menu_ids)}")
+            self._diag(
+                "INFO",
+                f"Menu items registered: {len(self._menu_ids)} (long_click={_supports_long_click})",
+            )
         except Exception as e:
             self._diag("ERROR", f"add_menu_item failed: {e}")
 
