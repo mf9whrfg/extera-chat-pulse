@@ -313,5 +313,37 @@ class TestAccountStatsStore(unittest.TestCase):
         self.assertEqual(snap["total"], 250)
 
 
+class TestDiagnosticsAndPillHelpers(unittest.TestCase):
+    def test_log_buffer_ring_and_dump(self):
+        buf = cp.LogBuffer(max_entries=10)
+        for i in range(15):
+            buf.add("info", f"event {i}")
+        self.assertEqual(buf.count(), 10)
+        dumped = buf.dump(header="HEAD")
+        self.assertTrue(dumped.startswith("HEAD\n"))
+        self.assertNotIn("event 4", dumped)
+        self.assertIn("event 14", dumped)
+        buf.clear()
+        self.assertEqual(buf.count(), 0)
+        self.assertEqual(buf.dump(header="HEAD"), "HEAD")
+
+    def test_resolve_accent_hex(self):
+        self.assertEqual(cp.resolve_accent_hex(0xFF8A00, 0), 0xFF8A00)  # auto
+        self.assertEqual(cp.resolve_accent_hex(0xFF8A00, 1), 0x2AABEE)  # Telegram Blue
+        self.assertEqual(cp.resolve_accent_hex(0xFF8A00, 999), cp.ACCENT_PRESETS[-1][2])
+
+    def test_compute_pill_alpha(self):
+        self.assertEqual(cp.compute_pill_alpha(0), 255)
+        self.assertGreater(cp.compute_pill_alpha(1), 200)
+        self.assertLess(cp.compute_pill_alpha(4), 170)
+
+    def test_resolve_pill_elements(self):
+        self.assertEqual(cp.resolve_pill_elements(cp.STYLE_FULL, True, True), (True, True))
+        self.assertEqual(cp.resolve_pill_elements(cp.STYLE_FULL, False, True), (False, True))
+        self.assertEqual(cp.resolve_pill_elements(cp.STYLE_BARS, True, True), (True, False))
+        self.assertEqual(cp.resolve_pill_elements(cp.STYLE_COMPACT, True, True), (False, True))
+        self.assertEqual(cp.resolve_pill_elements(cp.STYLE_STREAK_ONLY, True, True), (False, False))
+
+
 if __name__ == "__main__":
     unittest.main()

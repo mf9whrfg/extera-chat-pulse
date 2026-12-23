@@ -30,7 +30,7 @@ __description__ = (
     "Все данные считаются и хранятся локально."
 )
 __author__ = "@mf9whrfg"
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __app_version__ = ">=12.5.1"
 __sdk_version__ = ">=1.4.5.0"
 __requirements__ = []
@@ -43,19 +43,41 @@ __category__ = ["chats", "appearance", "tools"]
 SCHEMA_VERSION = 1
 MAX_SEEN_IDS = 450
 MAX_SCAN_PER_REQUEST = 100
+MAX_LOG_ENTRIES = 250
 PILL_TAG = "chat_pulse_pill_view"
 DATA_DIR_NAME = "chat_pulse_data"
 SAVE_DEBOUNCE_MS = 2500
 
 GAP_CUTOFF_HOURS = (6, 12, 24, 48)
 SCAN_DEPTH_OPTIONS = (100, 250, 500)
+
 STYLE_FULL = 0
 STYLE_BARS = 1
 STYLE_COMPACT = 2
+STYLE_STREAK_ONLY = 3
 
 ALIGN_END = 0
 ALIGN_CENTER = 1
 ALIGN_START = 2
+
+POS_TOP = 0
+POS_BOTTOM = 1
+
+ACCENT_AUTO = 0
+ACCENT_PRESETS: Tuple[Tuple[str, str, Optional[int]], ...] = (
+    ("Авто (по серии)", "Auto (by streak)", None),
+    ("Синий Telegram", "Telegram Blue", 0x2AABEE),
+    ("Огненный оранжевый", "Flame Orange", 0xFF8A00),
+    ("Изумрудный", "Emerald", 0x22C55E),
+    ("Фиолетовый", "Purple", 0x9C6ADE),
+    ("Розовый", "Pink", 0xEC4899),
+    ("Монохром", "Monochrome", 0x8E9AA6),
+)
+
+PILL_OPACITY_OPTIONS = (100, 92, 85, 72, 60)
+PILL_RADIUS_OPTIONS = (8, 12, 16, 20, 24)
+PILL_ELEVATION_OPTIONS = (0, 2, 4, 8, 12)
+PILL_SCALE_OPTIONS = (85, 92, 100, 110, 120)
 
 STREAK_ANY = 0
 STREAK_MUTUAL = 1
@@ -69,17 +91,32 @@ DEFAULT_SETTINGS = {
     "show_in_chat": True,
     "show_in_profile": True,
     "pill_style": STYLE_FULL,
+    "pill_show_icon": True,
+    "pill_show_bars": True,
+    "pill_show_reply": True,
+    "pill_show_border": True,
+    "pill_highlight_risk": True,
+    "pill_accent_index": ACCENT_AUTO,
+    "pill_opacity_index": 1,     # 92%
+    "pill_radius_index": 2,      # 16dp
+    "pill_elevation_index": 3,   # 8dp
+    "pill_scale_index": 2,       # 100%
+    "chat_position": POS_TOP,
     "chat_align": ALIGN_END,
-    "chat_top_offset_dp": "6",
-    "profile_top_offset_dp": "8",
+    "chat_side_margin_dp": "12",
+    "chat_top_offset_dp": "8",
+    "chat_bottom_offset_dp": "64",
+    "profile_top_offset_dp": "10",
+    "respect_top_panel": True,
     "track_private": True,
     "track_groups": True,
     "track_channels": False,
     "track_bots": False,
     "streak_mode": STREAK_ANY,
-    "reply_gap_index": 1,  # 12h
+    "reply_gap_index": 1,        # 12h
     "auto_scan": True,
-    "scan_depth_index": 0,  # 100
+    "scan_depth_index": 0,       # 100
+    "debug_logs": True,
 }
 
 # ---------------------------------------------------------------------------
@@ -127,6 +164,8 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "cancel": "Отмена",
         "confirm": "Сбросить",
         "close": "Закрыть",
+        "copy": "Копировать",
+        "clear": "Очистить",
         "export_done": "Статистика скопирована в буфер обмена",
         "export_saved": "Сохранено: {path}",
         "export_empty": "Пока нет данных для экспорта",
@@ -137,23 +176,47 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "settings_overview": "Обзор",
         "settings_leaderboard": "Топ чатов по сериям",
         "settings_leaderboard_sub": "Открыть рейтинг локальных стриков",
-        "settings_display": "Пилюля и интерфейс",
+        "settings_display": "Пилюля и отображение",
         "settings_show_chat": "Показывать в шапке чата",
-        "settings_show_chat_sub": "Компактная пилюля под верхней панелью чата",
+        "settings_show_chat_sub": "Нативная пилюля в экране диалога",
         "settings_show_profile": "Показывать в профиле",
         "settings_show_profile_sub": "Нативный бейдж со статистикой в профиле",
-        "settings_style": "Стиль пилюли",
+        "settings_style": "Пресет стиля пилюли",
         "style_full": "Полный (серия + график + ответ)",
         "style_bars": "Серия + мини-график",
         "style_compact": "Компактный (серия + ответ)",
-        "settings_align": "Выравнивание в чате",
+        "style_streak_only": "Только серия",
+        "settings_pill_elements": "Элементы пилюли",
+        "settings_show_icon": "Показывать иконку / огонёк",
+        "settings_show_bars": "Показывать мини-график (7 дней)",
+        "settings_show_reply": "Показывать среднее время ответа",
+        "settings_show_border": "Показывать рамку (обводку)",
+        "settings_highlight_risk": "Подсвечивать серию под риском",
+        "settings_highlight_risk_sub": "Оранжевый цвет, если сегодня ещё не было сообщений",
+        "settings_pill_appearance": "Внешний вид пилюли",
+        "settings_accent": "Цвет акцента",
+        "settings_opacity": "Непрозрачность фона",
+        "settings_radius": "Скругление углов",
+        "settings_elevation": "Тень (elevation)",
+        "settings_scale": "Масштаб пилюли",
+        "settings_pill_position": "Позиция и отступы",
+        "settings_chat_pos": "Позиция в чате",
+        "pos_top": "Сверху (под шапкой)",
+        "pos_bottom": "Снизу (над полем ввода)",
+        "settings_align": "Выравнивание по горизонтали",
         "align_end": "Справа",
         "align_center": "По центру",
         "align_start": "Слева",
+        "settings_respect_top_panel": "Учитывать закреплённые сообщения",
+        "settings_respect_top_panel_sub": "Сдвигать пилюлю ниже бара закрепа/плеера/звонка",
+        "settings_side_margin": "Отступ сбоку (dp)",
+        "settings_side_margin_sub": "Отступ от левого/правого края (по умолчанию 12)",
         "settings_chat_offset": "Доп. отступ сверху в чате (dp)",
-        "settings_chat_offset_sub": "Сдвиг пилюли вниз от верхней панели (по умолчанию 6)",
+        "settings_chat_offset_sub": "Сдвиг пилюли вниз от верхней панели (по умолчанию 8)",
+        "settings_chat_bottom_offset": "Отступ снизу в чате (dp)",
+        "settings_chat_bottom_offset_sub": "Если выбрана позиция снизу (по умолчанию 64)",
         "settings_profile_offset": "Доп. отступ сверху в профиле (dp)",
-        "settings_profile_offset_sub": "Сдвиг пилюли в экране профиля (по умолчанию 8)",
+        "settings_profile_offset_sub": "Сдвиг пилюли в экране профиля (по умолчанию 10)",
         "settings_lang": "Язык интерфейса",
         "lang_auto": "Авто (как в Telegram)",
         "lang_ru": "Русский",
@@ -170,6 +233,21 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "settings_auto_scan": "Авто-сканирование при первом открытии",
         "settings_auto_scan_sub": "Разово подтянуть недавнюю историю, чтобы график не был пустым",
         "settings_scan_depth": "Глубина сканирования истории",
+        "settings_logs_header": "Логи и диагностика",
+        "settings_status": "Статус: хуки {hooks} · акк. {accs} · чаты {chats} · лог {logs}",
+        "settings_status_sub": "Нажмите, чтобы проверить и прикрепить пилюлю",
+        "settings_view_logs": "Открыть логи",
+        "settings_view_logs_sub": "Просмотр последних {n} записей",
+        "settings_copy_logs": "Скопировать логи",
+        "settings_copy_logs_sub": "Скопировать диагностику и события в буфер обмена",
+        "settings_clear_logs": "Очистить логи",
+        "settings_debug_logs": "Подробное логирование",
+        "settings_debug_logs_sub": "Записывать события хуков, view-иерархии и отступов",
+        "logs_dialog_title": "Логи Chat Pulse",
+        "logs_empty": "Логи пока пусты. Откройте любой чат или нажмите «Статус» для проверки.",
+        "logs_copied": "Логи скопированы в буфер обмена",
+        "logs_cleared": "Логи очищены",
+        "test_attach_done": "Проверка завершена — посмотрите логи",
         "settings_data": "Данные и приватность",
         "settings_export": "Экспорт статистики (JSON)",
         "settings_export_sub": "Сохранить файл и скопировать краткую сводку",
@@ -223,6 +301,8 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "cancel": "Cancel",
         "confirm": "Reset",
         "close": "Close",
+        "copy": "Copy",
+        "clear": "Clear",
         "export_done": "Stats summary copied to clipboard",
         "export_saved": "Saved: {path}",
         "export_empty": "No stats to export yet",
@@ -235,21 +315,45 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "settings_leaderboard_sub": "Open local streak leaderboard",
         "settings_display": "Pill & Display",
         "settings_show_chat": "Show in chat header",
-        "settings_show_chat_sub": "Compact pill anchored below the chat top bar",
+        "settings_show_chat_sub": "Native pill overlay in the chat screen",
         "settings_show_profile": "Show in profile",
         "settings_show_profile_sub": "Native badge with stats on the profile screen",
-        "settings_style": "Pill style",
+        "settings_style": "Pill style preset",
         "style_full": "Full (streak + chart + reply)",
         "style_bars": "Streak + mini chart",
         "style_compact": "Compact (streak + reply)",
-        "settings_align": "Chat pill alignment",
+        "style_streak_only": "Streak only",
+        "settings_pill_elements": "Pill elements",
+        "settings_show_icon": "Show icon / flame",
+        "settings_show_bars": "Show 7-day mini chart",
+        "settings_show_reply": "Show avg reply time",
+        "settings_show_border": "Show pill border",
+        "settings_highlight_risk": "Highlight at-risk streak",
+        "settings_highlight_risk_sub": "Orange tint when no message was sent today",
+        "settings_pill_appearance": "Pill appearance",
+        "settings_accent": "Accent color",
+        "settings_opacity": "Background opacity",
+        "settings_radius": "Corner radius",
+        "settings_elevation": "Shadow elevation",
+        "settings_scale": "Pill scale",
+        "settings_pill_position": "Position & Offsets",
+        "settings_chat_pos": "Chat position",
+        "pos_top": "Top (below header)",
+        "pos_bottom": "Bottom (above input)",
+        "settings_align": "Horizontal alignment",
         "align_end": "Right",
         "align_center": "Center",
         "align_start": "Left",
+        "settings_respect_top_panel": "Avoid pinned message bar",
+        "settings_respect_top_panel_sub": "Shift pill below pinned/player/call top panel",
+        "settings_side_margin": "Side margin (dp)",
+        "settings_side_margin_sub": "Margin from left/right edge (default 12)",
         "settings_chat_offset": "Extra chat top offset (dp)",
-        "settings_chat_offset_sub": "Vertical shift below chat top bar (default 6)",
+        "settings_chat_offset_sub": "Vertical shift below chat top bar (default 8)",
+        "settings_chat_bottom_offset": "Chat bottom offset (dp)",
+        "settings_chat_bottom_offset_sub": "Used when bottom position is selected (default 64)",
         "settings_profile_offset": "Extra profile top offset (dp)",
-        "settings_profile_offset_sub": "Vertical shift inside profile screen (default 8)",
+        "settings_profile_offset_sub": "Vertical shift inside profile screen (default 10)",
         "settings_lang": "Interface language",
         "lang_auto": "Auto (follow Telegram)",
         "lang_ru": "Русский",
@@ -266,6 +370,21 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "settings_auto_scan": "Auto-scan on first open",
         "settings_auto_scan_sub": "Fetch recent history once so charts aren't empty",
         "settings_scan_depth": "History scan depth",
+        "settings_logs_header": "Logs & Diagnostics",
+        "settings_status": "Status: hooks {hooks} · acc {accs} · chats {chats} · logs {logs}",
+        "settings_status_sub": "Tap to test & re-attach pill on current screen",
+        "settings_view_logs": "View logs",
+        "settings_view_logs_sub": "Inspect last {n} diagnostic entries",
+        "settings_copy_logs": "Copy logs",
+        "settings_copy_logs_sub": "Copy diagnostics and events to clipboard",
+        "settings_clear_logs": "Clear logs",
+        "settings_debug_logs": "Verbose debug logging",
+        "settings_debug_logs_sub": "Record hook events, view hierarchy, and offsets",
+        "logs_dialog_title": "Chat Pulse Logs",
+        "logs_empty": "No logs yet. Open any chat or tap Status to run a check.",
+        "logs_copied": "Logs copied to clipboard",
+        "logs_cleared": "Logs cleared",
+        "test_attach_done": "Check completed — inspect logs",
         "settings_data": "Data & Privacy",
         "settings_export": "Export statistics (JSON)",
         "settings_export_sub": "Save JSON file and copy summary",
@@ -356,12 +475,73 @@ def streak_tier(streak: int) -> Tuple[str, int, str]:
     return ("•", 0x8E9AA6, "idle")
 
 
-def parse_offset_dp(raw: Any, default: int = 6, min_v: int = -20, max_v: int = 160) -> int:
+def parse_offset_dp(raw: Any, default: int = 6, min_v: int = -20, max_v: int = 240) -> int:
     try:
         v = int(str(raw).strip())
     except Exception:
         return default
     return max(min_v, min(max_v, v))
+
+
+def resolve_accent_hex(tier_hex: int, accent_index: int) -> int:
+    """Resolve final RGB accent hex from streak tier or user-chosen preset."""
+    idx = max(0, min(len(ACCENT_PRESETS) - 1, int(accent_index)))
+    preset_hex = ACCENT_PRESETS[idx][2]
+    return int(tier_hex if preset_hex is None else preset_hex)
+
+
+def compute_pill_alpha(opacity_index: int) -> int:
+    """Convert pill opacity preset index to Android ARGB alpha (0..255)."""
+    idx = max(0, min(len(PILL_OPACITY_OPTIONS) - 1, int(opacity_index)))
+    pct = PILL_OPACITY_OPTIONS[idx]
+    return max(0, min(255, int(round(255 * (pct / 100.0)))))
+
+
+def resolve_pill_elements(
+    style: int,
+    show_bars: bool = True,
+    show_reply: bool = True,
+) -> Tuple[bool, bool]:
+    """Return (render_bars, render_reply) combining preset style and individual toggles."""
+    st = int(style)
+    preset_bars = st in (STYLE_FULL, STYLE_BARS)
+    preset_reply = st in (STYLE_FULL, STYLE_COMPACT)
+    return (bool(preset_bars and show_bars), bool(preset_reply and show_reply))
+
+
+class LogBuffer:
+    """Thread-safe bounded in-memory diagnostic log buffer."""
+
+    def __init__(self, max_entries: int = MAX_LOG_ENTRIES) -> None:
+        self._max = max(10, int(max_entries))
+        self._lock = threading.RLock()
+        self._lines: List[str] = []
+
+    def add(self, level: str, message: str) -> str:
+        stamp = _dt.datetime.now().strftime("%H:%M:%S")
+        line = f"[{stamp}] [{str(level).upper()}] {message}"
+        with self._lock:
+            self._lines.append(line)
+            if len(self._lines) > self._max:
+                del self._lines[: len(self._lines) - self._max]
+        return line
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._lines)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._lines.clear()
+
+    def dump(self, header: str = "") -> str:
+        with self._lock:
+            body = "\n".join(self._lines)
+        if header and body:
+            return f"{header}\n{body}"
+        if header:
+            return header
+        return body
 
 
 def local_day_key(timestamp: int, tz: Optional[_dt.tzinfo] = None) -> str:
@@ -1140,6 +1320,29 @@ class ChatPulsePlugin(BasePlugin):
         self._hooks: List[Any] = []
         self._scanning_dialogs: set = set()
         self._menu_ids: List[str] = []
+        self._logs = LogBuffer(MAX_LOG_ENTRIES)
+        self._hook_names: List[str] = []
+
+    def _diag(self, level: str, message: str, force: bool = False) -> None:
+        lvl = str(level).upper()
+        if lvl == "DEBUG" and not force:
+            try:
+                if not bool(self.get_setting("debug_logs", True)):
+                    return
+            except Exception:
+                pass
+        line = self._logs.add(lvl, message)
+        try:
+            if lvl == "ERROR":
+                self.logger.error(line)
+            elif lvl == "WARN":
+                self.logger.warning(line)
+            elif lvl == "INFO":
+                self.logger.info(line)
+            else:
+                self.logger.debug(line)
+        except Exception:
+            pass
 
     # ---- Localization & Settings helpers ---------------------------------
 
@@ -1259,6 +1462,8 @@ class ChatPulsePlugin(BasePlugin):
         if not ANDROID_ENV:
             return
 
+        self._diag("INFO", f"Chat Pulse v{__version__} loading...")
+
         # 1. Register NotificationCenter observers on every active account
         self._notif_delegate = _PulseNotificationDelegate(self)
         max_acc = 8
@@ -1275,39 +1480,58 @@ class ChatPulsePlugin(BasePlugin):
                     nc.addObserver(self._notif_delegate, NotificationCenter.didReceiveNewMessages)
                     nc.addObserver(self._notif_delegate, NotificationCenter.messagesDidLoad)
                     self._observed_accounts.append(acc)
-            except Exception:
-                pass
+            except Exception as e:
+                self._diag("WARN", f"Observer failed for acc={acc}: {e}")
+        self._diag("INFO", f"Observed accounts: {self._observed_accounts}")
 
         # 2. Register Action Menu items (always accessible fallback)
-        chat_menu_id = self.add_menu_item(
-            MenuItemData(
-                menu_type=MenuItemType.CHAT_ACTION_MENU,
-                text=self._t("menu_title"),
-                subtext=self._t("menu_subtext"),
-                icon="msg_stats",
-                priority=5,
-                on_click=self._on_menu_click,
-                on_long_click=self._on_menu_long_click,
+        try:
+            chat_menu_id = self.add_menu_item(
+                MenuItemData(
+                    menu_type=MenuItemType.CHAT_ACTION_MENU,
+                    text=self._t("menu_title"),
+                    subtext=self._t("menu_subtext"),
+                    icon="msg_stats",
+                    priority=5,
+                    on_click=self._on_menu_click,
+                    on_long_click=self._on_menu_long_click,
+                )
             )
-        )
-        profile_menu_id = self.add_menu_item(
-            MenuItemData(
-                menu_type=MenuItemType.PROFILE_ACTION_MENU,
-                text=self._t("menu_title"),
-                subtext=self._t("menu_subtext"),
-                icon="msg_stats",
-                priority=5,
-                on_click=self._on_menu_click,
-                on_long_click=self._on_menu_long_click,
+            profile_menu_id = self.add_menu_item(
+                MenuItemData(
+                    menu_type=MenuItemType.PROFILE_ACTION_MENU,
+                    text=self._t("menu_title"),
+                    subtext=self._t("menu_subtext"),
+                    icon="msg_stats",
+                    priority=5,
+                    on_click=self._on_menu_click,
+                    on_long_click=self._on_menu_long_click,
+                )
             )
-        )
-        for mid in (chat_menu_id, profile_menu_id):
-            if mid:
-                self._menu_ids.append(mid)
+            for mid in (chat_menu_id, profile_menu_id):
+                if mid:
+                    self._menu_ids.append(mid)
+            self._diag("INFO", f"Menu items registered: {len(self._menu_ids)}")
+        except Exception as e:
+            self._diag("ERROR", f"add_menu_item failed: {e}")
 
         # 3. Install Xposed hooks for ChatActivity & ProfileActivity pill overlays
         self._install_ui_hooks()
-        self.logger.info("Chat Pulse loaded successfully")
+
+        # 4. If user enabled/reloaded the plugin while already on a chat/profile, attach now
+        try:
+            frag = get_last_fragment()
+            if frag is not None:
+                cls_name = str(frag.getClass().getName())
+                self._diag("DEBUG", f"Active fragment on load: {cls_name}")
+                if cls_name.endswith(".ChatActivity"):
+                    self._schedule_attach_pill(frag, is_profile=False)
+                elif cls_name.endswith(".ProfileActivity"):
+                    self._schedule_attach_pill(frag, is_profile=True)
+        except Exception as e:
+            self._diag("DEBUG", f"Initial fragment check error: {e}")
+
+        self._diag("INFO", f"Chat Pulse loaded (hooks={len(self._hooks)})")
 
     def on_plugin_unload(self) -> None:
         if not ANDROID_ENV:
@@ -1329,6 +1553,7 @@ class ChatPulsePlugin(BasePlugin):
             except Exception:
                 pass
         self._hooks.clear()
+        self._hook_names.clear()
 
         for ref, _ in list(self._active_fragments):
             frag = ref()
@@ -1337,24 +1562,33 @@ class ChatPulsePlugin(BasePlugin):
         self._active_fragments.clear()
 
         self._flush_all_sync()
-        self.logger.info("Chat Pulse unloaded")
+        self._diag("INFO", "Chat Pulse unloaded")
 
     def _install_ui_hooks(self) -> None:
         targets = [
             ("org.telegram.ui.ChatActivity", "onResume", _ChatResumeHook(self)),
+            ("org.telegram.ui.ChatActivity", "onBecomeFullyVisible", _ChatResumeHook(self)),
             ("org.telegram.ui.ChatActivity", "onFragmentDestroy", _ChatDestroyHook(self)),
             ("org.telegram.ui.ProfileActivity", "onResume", _ProfileResumeHook(self)),
+            ("org.telegram.ui.ProfileActivity", "onBecomeFullyVisible", _ProfileResumeHook(self)),
             ("org.telegram.ui.ProfileActivity", "onFragmentDestroy", _ProfileDestroyHook(self)),
         ]
         for cls_name, method_name, handler in targets:
+            short = f"{cls_name.split('.')[-1]}.{method_name}"
             try:
                 m = get_method(cls_name, method_name)
-                if m is not None:
-                    h = self.hook_method(m, handler)
-                    if h is not None:
-                        self._hooks.append(h)
+                if m is None:
+                    self._diag("WARN", f"Hook target not found: {short}")
+                    continue
+                h = self.hook_method(m, handler)
+                if h is not None:
+                    self._hooks.append(h)
+                    self._hook_names.append(short)
+                    self._diag("INFO", f"Hook installed: {short}")
+                else:
+                    self._diag("WARN", f"hook_method returned None: {short}")
             except Exception as e:
-                self.logger.debug(f"Could not hook {cls_name}.{method_name}: {e}")
+                self._diag("ERROR", f"Hook error {short}: {e}")
 
         # Optional hook: refresh pill when ProfileActivity reloads profile data
         try:
@@ -1363,8 +1597,10 @@ class ChatPulsePlugin(BasePlugin):
                 h = self.hook_method(m_upd, _ProfileUpdateHook(self))
                 if h is not None:
                     self._hooks.append(h)
-        except Exception:
-            pass
+                    self._hook_names.append("ProfileActivity.updateProfileData")
+                    self._diag("INFO", "Hook installed: ProfileActivity.updateProfileData")
+        except Exception as e:
+            self._diag("WARN", f"Optional hook ProfileActivity.updateProfileData failed: {e}")
 
     # ---- Message Ingestion -----------------------------------------------
 
@@ -1569,8 +1805,21 @@ class ChatPulsePlugin(BasePlugin):
                 try:
                     if _fragment_account(frag) == account and _extract_dialog_id_from_fragment(frag) == dialog_id:
                         self._attach_or_update_pill(frag, is_profile=is_profile)
-                except Exception:
-                    pass
+                except Exception as e:
+                    self._diag("DEBUG", f"refresh_visible error: {e}")
+
+        run_on_ui_thread(_ui)
+
+    def _refresh_all_visible_pills(self, _val=None) -> None:
+        def _ui() -> None:
+            for ref, is_profile in list(self._active_fragments):
+                frag = ref()
+                if frag is None:
+                    continue
+                try:
+                    self._attach_or_update_pill(frag, is_profile=is_profile)
+                except Exception as e:
+                    self._diag("DEBUG", f"refresh_all error: {e}")
 
         run_on_ui_thread(_ui)
 
@@ -1578,7 +1827,9 @@ class ChatPulsePlugin(BasePlugin):
         if fragment is None:
             return
         self._track_fragment(fragment, is_profile)
-        run_on_ui_thread(lambda: self._attach_or_update_pill(fragment, is_profile=is_profile), 60)
+        # Try quickly and once more after layout settles (important for topPanelLayout/pinned bar height)
+        run_on_ui_thread(lambda: self._attach_or_update_pill(fragment, is_profile=is_profile), 80)
+        run_on_ui_thread(lambda: self._attach_or_update_pill(fragment, is_profile=is_profile), 320)
 
     def _detach_pill(self, fragment: Any) -> None:
         if fragment is None:
@@ -1599,24 +1850,97 @@ class ChatPulsePlugin(BasePlugin):
 
         run_on_ui_thread(_ui)
 
+    def _measure_chat_top_inset(self, fragment: Any) -> Tuple[int, str]:
+        """Compute safe top Y offset below ActionBar + topPanelLayout/pinned bar in ChatActivity."""
+        bar_h = int(ActionBar.getCurrentActionBarHeight())
+        status_h = 0
+        ab_bottom = 0
+        try:
+            ab = fragment.getActionBar()
+            if ab is not None:
+                if ab.getOccupyStatusBar():
+                    status_h = int(AndroidUtilities.statusBarHeight)
+                ab_bottom = int(ab.getBottom())
+        except Exception:
+            pass
+
+        base_top = max(ab_bottom, bar_h + status_h)
+        panel_h = 0
+        panel_src = "none"
+
+        if bool(self.get_setting("respect_top_panel", True)):
+            # 1. Modern exteraGram / Telegram: topPanelLayout holds pinnedMessageView + fragmentContextView
+            try:
+                tpl = get_private_field(fragment, "topPanelLayout")
+                if tpl is not None and int(tpl.getVisibility()) == View.VISIBLE:
+                    h = int(tpl.getHeight())
+                    if h > 0:
+                        panel_h = h
+                        panel_src = f"topPanelLayout({h})"
+            except Exception:
+                pass
+
+            # 2. Fallback: measure pinnedMessageView and fragmentContextView directly
+            if panel_h == 0:
+                extra_h = 0
+                parts: List[str] = []
+                try:
+                    pmv = get_private_field(fragment, "pinnedMessageView")
+                    if pmv is not None and int(pmv.getVisibility()) == View.VISIBLE:
+                        ph = int(pmv.getHeight())
+                        if ph > 0:
+                            extra_h += ph
+                            parts.append(f"pinned({ph})")
+                except Exception:
+                    pass
+                try:
+                    fcv = get_private_field(fragment, "fragmentContextView")
+                    if fcv is not None and int(fcv.getVisibility()) == View.VISIBLE:
+                        fh = int(fcv.getHeight())
+                        if fh == 0:
+                            try:
+                                fh = _dp(float(fcv.getStyleHeight()))
+                            except Exception:
+                                fh = 0
+                        if fh > 0:
+                            extra_h += fh
+                            parts.append(f"fcv({fh})")
+                except Exception:
+                    pass
+                if extra_h > 0:
+                    panel_h = extra_h
+                    panel_src = "+".join(parts)
+
+        info = f"ab_bottom={ab_bottom} bar={bar_h} status={status_h} panel={panel_src}"
+        return (base_top + panel_h, info)
+
     def _attach_or_update_pill(self, fragment: Any, is_profile: bool) -> None:
         try:
+            frag_cls = str(fragment.getClass().getSimpleName())
             setting_key = "show_in_profile" if is_profile else "show_in_chat"
             if not bool(self.get_setting(setting_key, True)):
+                self._diag("DEBUG", f"Skip {frag_cls}: {setting_key}=False")
                 self._detach_pill(fragment)
                 return
 
             root = fragment.getFragmentView()
-            if root is None or not isinstance(root, FrameLayout):
+            if root is None:
+                self._diag("WARN", f"Skip {frag_cls}: fragmentView is None")
+                return
+            if not hasattr(root, "addView"):
+                root_cls = str(root.getClass().getName())
+                self._diag("WARN", f"Skip {frag_cls}: root has no addView ({root_cls})")
                 return
             context = root.getContext()
             if context is None:
+                self._diag("WARN", f"Skip {frag_cls}: context is None")
                 return
 
             account = _fragment_account(fragment)
             dialog_id = _extract_dialog_id_from_fragment(fragment)
             should, kind, title = self._should_track(account, dialog_id)
             if not should:
+                self._diag("DEBUG", f"Skip {frag_cls}: acc={account} did={dialog_id} kind={kind} tracked=False")
                 self._detach_pill(fragment)
                 return
 
@@ -1629,12 +1953,15 @@ class ChatPulsePlugin(BasePlugin):
 
             # One-time auto-scan on first open if enabled
             if bool(self.get_setting("auto_scan", True)) and store.needs_auto_scan(dialog_id):
+                self._diag("INFO", f"Auto-scan triggered for acc={account} did={dialog_id}")
                 self._scan_history(account, dialog_id)
 
             # Remove previous pill view so updates cleanly re-theme & re-layout
             old = root.findViewWithTag(PILL_TAG)
             if old is not None:
-                root.removeView(old)
+                parent = old.getParent()
+                if parent is not None:
+                    parent.removeView(old)
 
             pill = self._build_pill_view(context, snap, lang)
             pill.setTag(PILL_TAG)
@@ -1644,52 +1971,54 @@ class ChatPulsePlugin(BasePlugin):
 
             pill.setOnClickListener(OnClickListener(_on_pill_click))
 
-            # Compute safe top margin below ActionBar (and pinned bar in ChatActivity)
-            bar_h = int(ActionBar.getCurrentActionBarHeight())
-            status_h = 0
-            try:
-                ab = fragment.getActionBar()
-                if ab is not None and ab.getOccupyStatusBar():
-                    status_h = int(AndroidUtilities.statusBarHeight)
-            except Exception:
-                status_h = 0
-
-            extra_top = parse_offset_dp(
-                self.get_setting("profile_top_offset_dp" if is_profile else "chat_top_offset_dp", "8" if is_profile else "6"),
-                default=8 if is_profile else 6,
-            )
-
-            pinned_offset = 0
-            if not is_profile:
-                try:
-                    fcv = get_private_field(fragment, "fragmentContextView")
-                    if fcv is not None and int(fcv.getVisibility()) == View.VISIBLE:
-                        sh = 0
-                        try:
-                            sh = _dp(float(fcv.getStyleHeight()))
-                        except Exception:
-                            sh = _dp(36)
-                        if sh > 0 and int(fcv.getHeight()) > 0:
-                            pinned_offset = max(sh, int(fcv.getHeight()))
-                except Exception:
-                    pinned_offset = 0
-
-            top_margin = bar_h + status_h + pinned_offset + _dp(extra_top)
+            side_dp = parse_offset_dp(self.get_setting("chat_side_margin_dp", "12"), default=12, min_v=0, max_v=96)
+            side_px = _dp(side_dp)
 
             if is_profile:
+                bar_h = int(ActionBar.getCurrentActionBarHeight())
+                status_h = 0
+                try:
+                    ab = fragment.getActionBar()
+                    if ab is not None and ab.getOccupyStatusBar():
+                        status_h = int(AndroidUtilities.statusBarHeight)
+                except Exception:
+                    pass
+                extra_top = parse_offset_dp(self.get_setting("profile_top_offset_dp", "10"), default=10)
                 gravity = Gravity.TOP | Gravity.END
-                left_m, right_m = 0, _dp(12)
+                top_margin = bar_h + status_h + _dp(extra_top)
+                bottom_margin = 0
+                left_m, right_m = 0, side_px
+                pos_info = f"profile top={top_margin} bar={bar_h} status={status_h}"
             else:
+                chat_pos = int(self.get_setting("chat_position", POS_TOP))
                 align = int(self.get_setting("chat_align", ALIGN_END))
                 if align == ALIGN_CENTER:
-                    gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL
+                    h_grav = Gravity.CENTER_HORIZONTAL
                     left_m, right_m = 0, 0
                 elif align == ALIGN_START:
-                    gravity = Gravity.TOP | Gravity.START
-                    left_m, right_m = _dp(12), 0
+                    h_grav = Gravity.START
+                    left_m, right_m = side_px, 0
                 else:
-                    gravity = Gravity.TOP | Gravity.END
-                    left_m, right_m = 0, _dp(12)
+                    h_grav = Gravity.END
+                    left_m, right_m = 0, side_px
+
+                if chat_pos == POS_BOTTOM:
+                    extra_bot = parse_offset_dp(
+                        self.get_setting("chat_bottom_offset_dp", "64"), default=64, min_v=0, max_v=240
+                    )
+                    gravity = Gravity.BOTTOM | h_grav
+                    top_margin = 0
+                    bottom_margin = _dp(extra_bot)
+                    pos_info = f"bottom={bottom_margin}"
+                else:
+                    extra_top = parse_offset_dp(
+                        self.get_setting("chat_top_offset_dp", "8"), default=8, min_v=-20, max_v=240
+                    )
+                    base_top, inset_info = self._measure_chat_top_inset(fragment)
+                    gravity = Gravity.TOP | h_grav
+                    top_margin = base_top + _dp(extra_top)
+                    bottom_margin = 0
+                    pos_info = f"top={top_margin} ({inset_info} extra={extra_top}dp)"
 
             lp = FrameLayout.LayoutParams(
                 LayoutHelper.WRAP_CONTENT,
@@ -1697,44 +2026,79 @@ class ChatPulsePlugin(BasePlugin):
                 gravity,
             )
             lp.topMargin = top_margin
+            lp.bottomMargin = bottom_margin
             lp.leftMargin = left_m
             lp.rightMargin = right_m
 
+            elev_idx = max(0, min(len(PILL_ELEVATION_OPTIONS) - 1, int(self.get_setting("pill_elevation_index", 3))))
+            elev_dp = PILL_ELEVATION_OPTIONS[elev_idx]
             try:
-                pill.setElevation(float(_dp(3)))
+                pill.setElevation(float(_dp(elev_dp)))
+                pill.setTranslationZ(float(_dp(24)))
             except Exception:
                 pass
 
             root.addView(pill, lp)
             pill.bringToFront()
+            self._diag(
+                "INFO",
+                f"Attached pill on {frag_cls} (root={root.getClass().getSimpleName()}) "
+                f"acc={account} did={dialog_id} streak={snap['streak']} total={snap['total']} "
+                f"{pos_info} side={side_dp}dp elev={elev_dp}dp",
+            )
         except Exception as e:
-            self.logger.debug(f"Failed to attach pill: {e}")
+            self._diag("ERROR", f"Failed to attach pill: {e}")
 
     def _build_pill_view(self, context: Any, snap: Dict[str, Any], lang: str) -> Any:
         bg_base = _theme_color(Theme.key_windowBackgroundWhite, 0xFFFFFF)
         dark = is_color_dark(bg_base)
 
-        surface = argb_with_alpha(bg_base, 232 if dark else 238)
-        border = rgb_to_signed_argb(0xFFFFFF, 28) if dark else rgb_to_signed_argb(0x000000, 18)
-        ripple = rgb_to_signed_argb(0xFFFFFF, 40) if dark else rgb_to_signed_argb(0x000000, 22)
-        text_primary = _theme_color(Theme.key_windowBackgroundWhiteBlackText, 0xFFFFFF if dark else 0x111111) if hasattr(Theme, "key_windowBackgroundWhiteBlackText") else _theme_color(Theme.key_dialogTextBlack, 0xFFFFFF if dark else 0x111111)
+        opacity_idx = int(self.get_setting("pill_opacity_index", 1))
+        radius_idx = max(0, min(len(PILL_RADIUS_OPTIONS) - 1, int(self.get_setting("pill_radius_index", 2))))
+        scale_idx = max(0, min(len(PILL_SCALE_OPTIONS) - 1, int(self.get_setting("pill_scale_index", 2))))
+        accent_idx = int(self.get_setting("pill_accent_index", ACCENT_AUTO))
+
+        bg_alpha = compute_pill_alpha(opacity_idx)
+        radius_dp = float(PILL_RADIUS_OPTIONS[radius_idx])
+        scale = PILL_SCALE_OPTIONS[scale_idx] / 100.0
+        show_border = bool(self.get_setting("pill_show_border", True))
+        show_icon = bool(self.get_setting("pill_show_icon", True))
+        highlight_risk = bool(self.get_setting("pill_highlight_risk", True))
+
+        surface = argb_with_alpha(bg_base, bg_alpha)
+        border = (rgb_to_signed_argb(0xFFFFFF, 34) if dark else rgb_to_signed_argb(0x000000, 22)) if show_border else 0
+        stroke_dp = 0.8 if show_border else 0.0
+        ripple = rgb_to_signed_argb(0xFFFFFF, 42) if dark else rgb_to_signed_argb(0x000000, 22)
+        text_primary = (
+            _theme_color(Theme.key_windowBackgroundWhiteBlackText, 0xFFFFFF if dark else 0x111111)
+            if hasattr(Theme, "key_windowBackgroundWhiteBlackText")
+            else _theme_color(Theme.key_dialogTextBlack, 0xFFFFFF if dark else 0x111111)
+        )
         text_secondary = _theme_color(Theme.key_windowBackgroundWhiteGrayText, 0x8E9AA6)
-        tier_rgb = int(snap["tier_color"])
+
+        tier_rgb = resolve_accent_hex(int(snap["tier_color"]), accent_idx)
         accent = rgb_to_signed_argb(tier_rgb, 255)
-        bar_idle = rgb_to_signed_argb(0xFFFFFF, 32) if dark else rgb_to_signed_argb(0x000000, 24)
+        bar_idle = rgb_to_signed_argb(0xFFFFFF, 38) if dark else rgb_to_signed_argb(0x000000, 26)
 
         pill = LinearLayout(context)
         pill.setOrientation(LinearLayout.HORIZONTAL)
         pill.setGravity(Gravity.CENTER_VERTICAL)
-        pill.setPadding(_dp(9), _dp(5), _dp(9), _dp(5))
-        pill.setBackground(_make_clickable_rounded_bg(surface, 16.0, ripple, border, 0.8))
+        pad_h = _dp(9.0 * scale)
+        pad_v = _dp(5.0 * scale)
+        pill.setPadding(pad_h, pad_v, pad_h, pad_v)
+        pill.setBackground(_make_clickable_rounded_bg(surface, radius_dp, ripple, border, stroke_dp))
 
         style = int(self.get_setting("pill_style", STYLE_FULL))
+        show_bars, show_reply = resolve_pill_elements(
+            style,
+            show_bars=bool(self.get_setting("pill_show_bars", True)),
+            show_reply=bool(self.get_setting("pill_show_reply", True)),
+        )
         streak = int(snap["streak"])
-        at_risk = bool(snap["at_risk"])
+        at_risk = bool(snap["at_risk"]) and highlight_risk
 
         # 1. Flame/tier badge + streak count
-        glyph_str = f"{snap['glyph']} " if snap["glyph"] != "•" else ""
+        glyph_str = f"{snap['glyph']} " if (show_icon and snap["glyph"] != "•") else ""
         if streak > 0:
             streak_label = f"{glyph_str}{streak}"
             st_color = rgb_to_signed_argb(0xF5A623, 255) if at_risk else text_primary
@@ -1743,54 +2107,58 @@ class ChatPulsePlugin(BasePlugin):
             st_color = text_secondary
 
         # Colored dot for low/idle streak
-        if snap["glyph"] == "•":
+        if show_icon and snap["glyph"] == "•":
             dot = View(context)
-            dot.setBackground(_make_rounded_bg(accent, 4.0))
-            dot_lp = LinearLayout.LayoutParams(_dp(6), _dp(6))
-            dot_lp.rightMargin = _dp(5)
+            dot_sz = max(4, _dp(6.0 * scale))
+            dot.setBackground(_make_rounded_bg(accent, dot_sz / 2.0))
+            dot_lp = LinearLayout.LayoutParams(dot_sz, dot_sz)
+            dot_lp.rightMargin = _dp(5.0 * scale)
             pill.addView(dot, dot_lp)
 
-        streak_tv = _make_text(context, streak_label, 12.0, st_color, bold=True)
+        streak_tv = _make_text(context, streak_label, 12.0 * scale, st_color, bold=True)
         pill.addView(streak_tv)
 
-        # 2. Mini 7-day bar chart (real Android Views!)
-        if style in (STYLE_FULL, STYLE_BARS):
+        # 2. Mini 7-day bar chart (real Android Views)
+        if show_bars:
+            max_bar_px = max(8, _dp(13.0 * scale))
             chart_wrap = LinearLayout(context)
             chart_wrap.setOrientation(LinearLayout.HORIZONTAL)
             chart_wrap.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL)
-            chart_lp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, _dp(13))
-            chart_lp.leftMargin = _dp(7)
-            chart_lp.rightMargin = _dp(7 if style == STYLE_FULL else 1)
+            chart_lp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, max_bar_px)
+            chart_lp.leftMargin = _dp(7.0 * scale)
+            chart_lp.rightMargin = _dp((7.0 if show_reply else 1.0) * scale)
 
             series = snap["series_7"]
             max_val = max((d["total"] for d in series), default=0)
+            bar_w = max(2, _dp(2.6 * scale))
+            bar_gap = max(1, _dp(1.8 * scale))
             for idx, day in enumerate(series):
                 val = int(day["total"])
                 if val <= 0 or max_val <= 0:
-                    bh = _dp(3)
+                    bh = max(2, _dp(3.0 * scale))
                     bcolor = bar_idle
                 else:
                     ratio = val / float(max_val)
-                    bh = max(_dp(4), int(round(_dp(13) * ratio)))
+                    bh = max(_dp(4.0 * scale), int(round(max_bar_px * ratio)))
                     alpha = 255 if day["is_today"] else 165
                     bcolor = rgb_to_signed_argb(tier_rgb, alpha)
 
                 bar = View(context)
                 bar.setBackground(_make_rounded_bg(bcolor, 1.5))
-                blp = LinearLayout.LayoutParams(_dp(2.6), bh)
+                blp = LinearLayout.LayoutParams(bar_w, bh)
                 if idx > 0:
-                    blp.leftMargin = _dp(1.8)
+                    blp.leftMargin = bar_gap
                 chart_wrap.addView(bar, blp)
 
             pill.addView(chart_wrap, chart_lp)
 
         # 3. Avg reply time
-        if style in (STYLE_FULL, STYLE_COMPACT):
-            if style == STYLE_COMPACT:
-                sep = _make_text(context, " · ", 11.0, text_secondary, bold=False)
+        if show_reply:
+            if not show_bars:
+                sep = _make_text(context, " · ", 11.0 * scale, text_secondary, bold=False)
                 pill.addView(sep)
             reply_txt = format_duration(snap["avg_reply_combined"], lang)
-            rep_tv = _make_text(context, reply_txt, 11.0, text_secondary, bold=False)
+            rep_tv = _make_text(context, reply_txt, 11.0 * scale, text_secondary, bold=False)
             pill.addView(rep_tv)
 
         return pill
@@ -2330,11 +2698,127 @@ class ChatPulsePlugin(BasePlugin):
         b.set_negative_button(self._t("cancel"), lambda d, _w: d.dismiss())
         b.show()
 
+    # ---- Diagnostics & Logs UI -------------------------------------------
+
+    def _diagnostic_header(self) -> str:
+        account = int(get_selected_account()) if ANDROID_ENV else 0
+        chats = 0
+        try:
+            chats = len(self._store_for(account).dialogs)
+        except Exception:
+            pass
+        hooks_str = ", ".join(self._hook_names) if self._hook_names else "none"
+        return (
+            f"Chat Pulse v{__version__}\n"
+            f"Hooks ({len(self._hooks)}): {hooks_str}\n"
+            f"Observed accounts: {self._observed_accounts}\n"
+            f"Active fragments: {len(self._active_fragments)} | Tracked chats (acc {account}): {chats}\n"
+            f"Settings: show_chat={self.get_setting('show_in_chat', True)} "
+            f"show_profile={self.get_setting('show_in_profile', True)} "
+            f"pos={self.get_setting('chat_position', POS_TOP)} "
+            f"align={self.get_setting('chat_align', ALIGN_END)} "
+            f"respect_top_panel={self.get_setting('respect_top_panel', True)} "
+            f"top_off={self.get_setting('chat_top_offset_dp', '8')} "
+            f"bot_off={self.get_setting('chat_bottom_offset_dp', '64')} "
+            f"side={self.get_setting('chat_side_margin_dp', '12')}\n"
+            f"---"
+        )
+
+    def _copy_logs(self, _view=None) -> None:
+        frag = get_last_fragment()
+        text = self._logs.dump(header=self._diagnostic_header())
+        copy_to_clipboard(text)
+        BulletinHelper.show_success(self._t("logs_copied"), frag)
+
+    def _clear_logs(self, _view=None) -> None:
+        frag = get_last_fragment()
+        self._logs.clear()
+        BulletinHelper.show_info(self._t("logs_cleared"), frag)
+
+    def _test_attach_current(self, _view=None) -> None:
+        frag = get_last_fragment()
+        if frag is None:
+            self._diag("WARN", "Manual test: get_last_fragment() is None", force=True)
+            return
+        try:
+            cls_name = str(frag.getClass().getName())
+            self._diag("INFO", f"Manual test on fragment: {cls_name}", force=True)
+        except Exception:
+            pass
+        if self._active_fragments:
+            self._refresh_all_visible_pills()
+        else:
+            self._diag("INFO", "No active chat/profile fragment tracked yet — open a chat and check logs", force=True)
+        BulletinHelper.show_info(self._t("test_attach_done"), frag)
+
+    def _open_logs_dialog(self, _view=None) -> None:
+        def _ui() -> None:
+            frag = get_last_fragment()
+            if frag is None:
+                return
+            activity = frag.getParentActivity()
+            if activity is None:
+                return
+
+            full_text = self._logs.dump(header=self._diagnostic_header())
+            if self._logs.count() == 0:
+                full_text = f"{self._diagnostic_header()}\n{self._t('logs_empty')}"
+
+            scroll = ScrollView(activity)
+            tv = _make_text(
+                activity,
+                full_text,
+                11.0,
+                _theme_color(Theme.key_dialogTextBlack, 0xEEEEEE),
+                bold=False,
+                single_line=False,
+            )
+            try:
+                tv.setTypeface(Typeface.MONOSPACE)
+                tv.setTextIsSelectable(True)
+            except Exception:
+                pass
+            tv.setPadding(_dp(18), _dp(10), _dp(18), _dp(12))
+            scroll.addView(tv)
+
+            b = AlertDialogBuilder(activity)
+            b.set_title(self._t("logs_dialog_title"))
+            b.set_view(scroll, _dp(340))
+
+            def _on_copy(dlg, _w) -> None:
+                copy_to_clipboard(full_text)
+                BulletinHelper.show_success(self._t("logs_copied"), frag)
+
+            def _on_clear(dlg, _w) -> None:
+                self._logs.clear()
+                dlg.dismiss()
+                BulletinHelper.show_info(self._t("logs_cleared"), frag)
+
+            b.set_positive_button(self._t("copy"), _on_copy)
+            b.set_neutral_button(self._t("clear"), _on_clear)
+            b.set_negative_button(self._t("close"), lambda d, _w: d.dismiss())
+            b.show()
+
+        run_on_ui_thread(_ui)
+
     # ---- Settings Screen -------------------------------------------------
 
     def create_settings(self) -> List[Any]:
         if not ANDROID_ENV:
             return []
+
+        lang = self._lang()
+        account = int(get_selected_account())
+        try:
+            tracked_chats = len(self._store_for(account).dialogs)
+        except Exception:
+            tracked_chats = 0
+
+        accent_items = [p[0] if lang == "ru" else p[1] for p in ACCENT_PRESETS]
+        opacity_items = [f"{v}%" for v in PILL_OPACITY_OPTIONS]
+        radius_items = [f"{v} dp" for v in PILL_RADIUS_OPTIONS]
+        elev_items = [f"{v} dp" for v in PILL_ELEVATION_OPTIONS]
+        scale_items = [f"{v}%" for v in PILL_SCALE_OPTIONS]
 
         return [
             Header(text=self._t("settings_overview")),
@@ -2352,6 +2836,7 @@ class ChatPulsePlugin(BasePlugin):
                 subtext=self._t("settings_show_chat_sub"),
                 default=True,
                 icon="msg_discussion",
+                on_change=self._refresh_all_visible_pills,
             ),
             Switch(
                 key="show_in_profile",
@@ -2359,6 +2844,7 @@ class ChatPulsePlugin(BasePlugin):
                 subtext=self._t("settings_show_profile_sub"),
                 default=True,
                 icon="msg_contacts",
+                on_change=self._refresh_all_visible_pills,
             ),
             Selector(
                 key="pill_style",
@@ -2368,8 +2854,100 @@ class ChatPulsePlugin(BasePlugin):
                     self._t("style_full"),
                     self._t("style_bars"),
                     self._t("style_compact"),
+                    self._t("style_streak_only"),
                 ],
                 icon="msg_palette",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Divider(),
+            Header(text=self._t("settings_pill_elements")),
+            Switch(
+                key="pill_show_icon",
+                text=self._t("settings_show_icon"),
+                default=True,
+                icon="msg_reactions2",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Switch(
+                key="pill_show_bars",
+                text=self._t("settings_show_bars"),
+                default=True,
+                icon="msg_stats",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Switch(
+                key="pill_show_reply",
+                text=self._t("settings_show_reply"),
+                default=True,
+                icon="msg_contacts_time",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Switch(
+                key="pill_show_border",
+                text=self._t("settings_show_border"),
+                default=True,
+                icon="msg_customize",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Switch(
+                key="pill_highlight_risk",
+                text=self._t("settings_highlight_risk"),
+                subtext=self._t("settings_highlight_risk_sub"),
+                default=True,
+                icon="msg_info",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Divider(),
+            Header(text=self._t("settings_pill_appearance")),
+            Selector(
+                key="pill_accent_index",
+                text=self._t("settings_accent"),
+                default=ACCENT_AUTO,
+                items=accent_items,
+                icon="msg_palette",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Selector(
+                key="pill_opacity_index",
+                text=self._t("settings_opacity"),
+                default=1,
+                items=opacity_items,
+                icon="msg_customize",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Selector(
+                key="pill_radius_index",
+                text=self._t("settings_radius"),
+                default=2,
+                items=radius_items,
+                icon="msg_customize",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Selector(
+                key="pill_elevation_index",
+                text=self._t("settings_elevation"),
+                default=3,
+                items=elev_items,
+                icon="msg_customize",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Selector(
+                key="pill_scale_index",
+                text=self._t("settings_scale"),
+                default=2,
+                items=scale_items,
+                icon="msg_settings",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Divider(),
+            Header(text=self._t("settings_pill_position")),
+            Selector(
+                key="chat_position",
+                text=self._t("settings_chat_pos"),
+                default=POS_TOP,
+                items=[self._t("pos_top"), self._t("pos_bottom")],
+                icon="msg_list",
+                on_change=self._refresh_all_visible_pills,
             ),
             Selector(
                 key="chat_align",
@@ -2381,20 +2959,47 @@ class ChatPulsePlugin(BasePlugin):
                     self._t("align_start"),
                 ],
                 icon="msg_list",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Switch(
+                key="respect_top_panel",
+                text=self._t("settings_respect_top_panel"),
+                subtext=self._t("settings_respect_top_panel_sub"),
+                default=True,
+                icon="msg_info",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Input(
+                key="chat_side_margin_dp",
+                text=self._t("settings_side_margin"),
+                subtext=self._t("settings_side_margin_sub"),
+                default="12",
+                icon="msg_settings",
+                on_change=self._refresh_all_visible_pills,
             ),
             Input(
                 key="chat_top_offset_dp",
                 text=self._t("settings_chat_offset"),
                 subtext=self._t("settings_chat_offset_sub"),
-                default="6",
+                default="8",
                 icon="msg_settings",
+                on_change=self._refresh_all_visible_pills,
+            ),
+            Input(
+                key="chat_bottom_offset_dp",
+                text=self._t("settings_chat_bottom_offset"),
+                subtext=self._t("settings_chat_bottom_offset_sub"),
+                default="64",
+                icon="msg_settings",
+                on_change=self._refresh_all_visible_pills,
             ),
             Input(
                 key="profile_top_offset_dp",
                 text=self._t("settings_profile_offset"),
                 subtext=self._t("settings_profile_offset_sub"),
-                default="8",
+                default="10",
                 icon="msg_settings",
+                on_change=self._refresh_all_visible_pills,
             ),
             Selector(
                 key="language",
@@ -2425,7 +3030,7 @@ class ChatPulsePlugin(BasePlugin):
                 key="reply_gap_index",
                 text=self._t("settings_gap"),
                 default=1,
-                items=[f"{h} h" if self._lang() == "en" else f"{h} ч" for h in GAP_CUTOFF_HOURS],
+                items=[f"{h} h" if lang == "en" else f"{h} ч" for h in GAP_CUTOFF_HOURS],
                 icon="msg_contacts_time",
             ),
             Switch(
@@ -2441,6 +3046,46 @@ class ChatPulsePlugin(BasePlugin):
                 default=0,
                 items=[str(d) for d in SCAN_DEPTH_OPTIONS],
                 icon="msg_search",
+            ),
+            Divider(),
+            Header(text=self._t("settings_logs_header")),
+            Text(
+                text=self._t(
+                    "settings_status",
+                    hooks=len(self._hooks),
+                    accs=len(self._observed_accounts),
+                    chats=tracked_chats,
+                    logs=self._logs.count(),
+                ),
+                subtext=self._t("settings_status_sub"),
+                icon="msg_info",
+                on_click=self._test_attach_current,
+            ),
+            Text(
+                text=self._t("settings_view_logs"),
+                subtext=self._t("settings_view_logs_sub", n=self._logs.count()),
+                icon="msg_list",
+                on_click=self._open_logs_dialog,
+            ),
+            Text(
+                text=self._t("settings_copy_logs"),
+                subtext=self._t("settings_copy_logs_sub"),
+                icon="msg_share",
+                accent=True,
+                on_click=self._copy_logs,
+            ),
+            Text(
+                text=self._t("settings_clear_logs"),
+                icon="msg_delete",
+                red=True,
+                on_click=self._clear_logs,
+            ),
+            Switch(
+                key="debug_logs",
+                text=self._t("settings_debug_logs"),
+                subtext=self._t("settings_debug_logs_sub"),
+                default=True,
+                icon="msg_settings",
             ),
             Divider(),
             Header(text=self._t("settings_data")),
